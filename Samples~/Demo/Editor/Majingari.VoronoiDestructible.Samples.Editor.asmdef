@@ -1,0 +1,19 @@
+{
+    "name": "Majingari.VoronoiDestructible.Samples.Editor",
+    "rootNamespace": "VoronoiDestruction.EditorTools",
+    "references": [
+        "GUID:cef60b4746724dcea98e720d5e87992e",
+        "GUID:a6f7a9e44fb04be082f6c356b6e42d92"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

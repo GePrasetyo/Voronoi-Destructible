@@ -1,0 +1,32 @@
+{
+  "name": "com.majingari.voronoi-destructible",
+  "displayName": "Voronoi Destructible",
+  "version": "0.1.0",
+  "description": "Load-time Voronoi fracture. Walls, flat meshes (Quad, Plane) and convex solids (Cube, Sphere, Capsule, Cylinder) are split into chunks joined by a support graph. Hits detach chunks, and anything that loses its path to an anchor falls as one rigid body.",
+  "unity": "2022.3",
+  "documentationUrl": "https://github.com/GePrasetyo/Voronoi-Destructible#readme",
+  "changelogUrl": "https://github.com/GePrasetyo/Voronoi-Destructible/blob/main/CHANGELOG.md",
+  "licensesUrl": "https://github.com/GePrasetyo/Voronoi-Destructible/blob/main/LICENSE",
+  "keywords": [
+    "voronoi",
+    "destruction",
+    "destructible",
+    "fracture",
+    "physics"
+  ],
+  "dependencies": {
+    "com.unity.modules.physics": "1.0.0"
+  },
+  "author": {
+    "name": "Dhimas Prasetyo",
+    "email": "dhimasgppantoja@gmail.com",
+    "url": "https://github.com/GePrasetyo/Voronoi-Destructible"
+  },
+  "samples": [
+    {
+      "displayName": "Demo Scenes",
+      "description": "Wall, panel and primitive demo scenes with a click-to-shoot camera. Works with the Input System package or the legacy Input Manager.",
+      "path": "Samples~/Demo"
+    }
+  ]
+}

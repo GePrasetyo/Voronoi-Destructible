@@ -1,0 +1,23 @@
+{
+    "name": "Majingari.VoronoiDestructible.Samples",
+    "rootNamespace": "VoronoiDestruction",
+    "references": [
+        "GUID:cef60b4746724dcea98e720d5e87992e",
+        "GUID:75469ad4d38634e559750d17036d5f7c"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [
+        {
+            "name": "com.unity.inputsystem",
+            "expression": "1.0.0",
+            "define": "VORONOI_INPUT_SYSTEM"
+        }
+    ],
+    "noEngineReferences": false
+}
