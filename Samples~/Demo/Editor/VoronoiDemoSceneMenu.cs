@@ -114,6 +114,30 @@ namespace VoronoiDestruction.EditorTools {
             Debug.Log($"[VoronoiDestruction] Primitives demo scene saved to {scenePath}. Press Play, then click the shapes.");
         }
 
+        [MenuItem("Tools/Voronoi Destruction/Create Mesh Playground Scene")]
+        public static void CreateMeshPlaygroundScene() {
+            if (!PrepareNewScene()) {
+                return;
+            }
+
+            Material checker = GetOrCreateMaterial("Banner", Color.white, 0.1f, GetOrCreateChecker());
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single);
+
+            var go = new GameObject("MeshPlayground");
+            go.AddComponent<MeshPlayground>();
+            go.GetComponent<MeshRenderer>().sharedMaterial = checker;
+
+            Camera camera = Camera.main;
+            if (camera != null) {
+                camera.transform.position = new Vector3(0.6f, 0f, -4.2f);
+                camera.transform.rotation = Quaternion.identity;
+            }
+
+            string scenePath = $"{root}/Scenes/MeshPlayground.unity";
+            EditorSceneManager.SaveScene(scene, scenePath);
+            Debug.Log($"[VoronoiDestruction] Mesh playground saved to {scenePath}. Press Play and click the triangles.");
+        }
+
         private static bool PrepareNewScene() {
             if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) {
                 return false;

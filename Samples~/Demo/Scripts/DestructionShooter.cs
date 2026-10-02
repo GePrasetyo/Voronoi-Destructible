@@ -1,3 +1,4 @@
+using Unity.Profiling;
 using UnityEngine;
 #if VORONOI_INPUT_SYSTEM && ENABLE_INPUT_SYSTEM
 using UnityEngine.InputSystem;
@@ -20,10 +21,79 @@ namespace VoronoiDestruction {
         [SerializeField] private LayerMask hitMask = ~0;
         [SerializeField] private bool showHelp = true;
 
+        // Unity 6 reports draw calls per kind; their sum is the frame's total. Counters an older
+        // Unity doesn't have are simply not valid and count as 0.
+        private static readonly string[] DrawCallCounters = {
+            "Standard Draw Calls Count", "Standard Instanced Draw Calls Count", "Standard Indirect Draw Calls Count",
+            "SRP Batcher Draw Calls Count", "BRG Draw Calls Count", "BRG Indirect Draw Calls Count"
+        };
+
+        private static readonly string[] BreakdownCounters = {
+            "Standard Draw Calls Count", "SRP Batcher Draw Calls Count", "BRG Draw Calls Count",
+            "Dynamic Batched Draw Calls Count", "Dynamic Batches Count", "Static Batched Draw Calls Count", "Instanced Batched Draw Calls Count"
+        };
+
         private Camera cam;
+        private bool merged = true;
+        private ProfilerRecorder[] drawCallRecorders;
+        private ProfilerRecorder[] breakdownRecorders;
+        private ProfilerRecorder setPassRecorder;
+
+        // Every counter by name, for checking where draw calls come from.
+        public string Breakdown {
+            get {
+                var text = new System.Text.StringBuilder();
+                for (int i = 0; i < BreakdownCounters.Length; i++) {
+                    text.Append($"{BreakdownCounters[i]}: {(breakdownRecorders[i].Valid ? breakdownRecorders[i].LastValue : -1)}; ");
+                }
+
+                return text.ToString();
+            }
+        }
+
+        // Render counters for the last frame. In the Editor they also include the Scene view if it's open.
+        public long DrawCalls {
+            get {
+                long total = 0;
+                foreach (ProfilerRecorder recorder in drawCallRecorders) {
+                    if (recorder.Valid) {
+                        total += recorder.LastValue;
+                    }
+                }
+
+                return total;
+            }
+        }
+
+        public long SetPassCalls => setPassRecorder.Valid ? setPassRecorder.LastValue : -1;
 
         private void Awake() {
             cam = GetComponent<Camera>();
+        }
+
+        private void OnEnable() {
+            drawCallRecorders = new ProfilerRecorder[DrawCallCounters.Length];
+            for (int i = 0; i < DrawCallCounters.Length; i++) {
+                drawCallRecorders[i] = ProfilerRecorder.StartNew(ProfilerCategory.Render, DrawCallCounters[i]);
+            }
+
+            setPassRecorder = ProfilerRecorder.StartNew(ProfilerCategory.Render, "SetPass Calls Count");
+            breakdownRecorders = new ProfilerRecorder[BreakdownCounters.Length];
+            for (int i = 0; i < BreakdownCounters.Length; i++) {
+                breakdownRecorders[i] = ProfilerRecorder.StartNew(ProfilerCategory.Render, BreakdownCounters[i]);
+            }
+        }
+
+        private void OnDisable() {
+            foreach (ProfilerRecorder recorder in drawCallRecorders) {
+                recorder.Dispose();
+            }
+
+            foreach (ProfilerRecorder recorder in breakdownRecorders) {
+                recorder.Dispose();
+            }
+
+            setPassRecorder.Dispose();
         }
 
         private void Update() {
@@ -35,8 +105,9 @@ namespace VoronoiDestruction {
                 }
             }
 
-            // R rebuilds with the same seed (identical chunks), N picks a new seed.
-            ReadKeys(out bool rebuild, out bool reseed);
+            // R rebuilds with the same seed (identical chunks), N picks a new seed,
+            // M switches between one merged mesh per object and one renderer per chunk.
+            ReadKeys(out bool rebuild, out bool reseed, out bool toggleMerged);
             if (rebuild) {
                 foreach (VoronoiFracture target in VoronoiFracture.Active) {
                     target.Fracture();
@@ -45,6 +116,15 @@ namespace VoronoiDestruction {
                 foreach (VoronoiFracture target in VoronoiFracture.Active) {
                     target.Reseed(Random.Range(0, int.MaxValue));
                 }
+            } else if (toggleMerged) {
+                SetMerged(!merged);
+            }
+        }
+
+        public void SetMerged(bool value) {
+            merged = value;
+            foreach (VoronoiFracture target in VoronoiFracture.Active) {
+                target.UseMergedMesh = value;
             }
         }
 
@@ -79,17 +159,20 @@ namespace VoronoiDestruction {
 #endif
         }
 
-        private static void ReadKeys(out bool rebuild, out bool reseed) {
+        private static void ReadKeys(out bool rebuild, out bool reseed, out bool toggleMerged) {
 #if VORONOI_INPUT_SYSTEM && ENABLE_INPUT_SYSTEM
             Keyboard keyboard = Keyboard.current;
             rebuild = keyboard != null && keyboard.rKey.wasPressedThisFrame;
             reseed = keyboard != null && keyboard.nKey.wasPressedThisFrame;
+            toggleMerged = keyboard != null && keyboard.mKey.wasPressedThisFrame;
 #elif ENABLE_LEGACY_INPUT_MANAGER
             rebuild = Input.GetKeyDown(KeyCode.R);
             reseed = Input.GetKeyDown(KeyCode.N);
+            toggleMerged = Input.GetKeyDown(KeyCode.M);
 #else
             rebuild = false;
             reseed = false;
+            toggleMerged = false;
 #endif
         }
 
@@ -111,8 +194,9 @@ namespace VoronoiDestruction {
                 return;
             }
 
-            GUI.Label(new Rect(12, 12, 520, 22), "LMB: bullet   RMB: explosive   R: rebuild (same seed)   N: new seed");
-            GUI.Label(new Rect(12, 32, 520, 22), "Turn on Gizmos in the Game view to see the support graph.");
+            GUI.Label(new Rect(12, 12, 700, 22), "LMB: bullet   RMB: explosive   R: rebuild (same seed)   N: new seed   M: merged mesh on/off");
+            GUI.Label(new Rect(12, 32, 700, 22), $"Merged mesh: {(merged ? "ON" : "OFF")}   Draw calls: {DrawCalls}   SetPass calls: {SetPassCalls}");
+            GUI.Label(new Rect(12, 52, 700, 22), "Turn on Gizmos in the Game view to see the support graph.");
         }
     }
 }

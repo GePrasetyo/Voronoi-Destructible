@@ -1,10 +1,11 @@
 # Voronoi Destructible
 
-Voronoi fracture for Unity, computed when the object loads. Walls, flat meshes (Quad, Plane) and convex solids (Cube, Sphere, Capsule, Cylinder) are split into chunks once, when the object starts. During play a hit creates no new geometry. It detaches the chunks that broke, then checks a support graph and drops every chunk that no longer has a path to an anchor. Loose groups fall as one rigid body.
+Voronoi fracture for Unity, computed when the object loads. Walls, flat meshes (Quad, Plane), convex solids (Cube, Sphere, Capsule, Cylinder) and imported models are split into chunks once, when the object starts. During play a hit creates no new geometry. It detaches the chunks that broke, then checks a support graph and drops every chunk that no longer has a path to an anchor. Loose groups fall as one rigid body.
 
 - Same seed and same size give the same chunks every time, on every client.
 - Chunk count follows world size (chunks per m² / m³), so a scaled object gets more chunks, not bigger ones.
 - The fracture keeps the original material and UVs. Faces made by the fracture use a separate interior material.
+- Attached chunks are drawn as one merged mesh per object, so an intact object costs one draw call per material however many chunks it has.
 - With Gizmos on, a selected object shows its fracture pattern in Edit mode, and the support graph shows in Play mode.
 
 ## Install
@@ -27,7 +28,7 @@ Requires Unity 2022.3 or newer and the built-in Physics module. The core package
 
 ## Quick start
 
-1. Select one or more objects with a `MeshFilter` and pick **Tools > Voronoi Destruction > Make Selected Destructible**. Flat meshes get `VoronoiPanel` and everything else gets `VoronoiSolid`. You can also add a component by hand.
+1. Select one or more objects and pick **Tools > Voronoi Destruction > Make Selected Destructible**. Flat meshes get `VoronoiPanel`, Unity's built-in solids get `VoronoiSolid`, and imported models (or objects whose meshes sit on children) get `VoronoiProp`. You can also add a component by hand.
 2. Choose anchors: the edges or ends that stay fixed (see below).
 3. Optional: assign an **Interior Material** for the broken faces.
 4. Enter Play mode. The object fractures on `Start`, and your code calls `ApplyDamage` to break it (see [Breaking things from code](#breaking-things-from-code)).
@@ -41,8 +42,9 @@ To try it with no code, import the **Demo Scenes** sample (below). It has a came
 | `VoronoiWall` | Walls whose size is only known at runtime, such as walls the player builds. No mesh needed. | 2D Voronoi on the wall face, with each cell extruded to the wall's thickness. Pivot is at the bottom center, and the front face looks toward -Z. |
 | `VoronoiPanel` | Flat meshes: Unity Quad or Plane, glass panes, banners, floor slabs. | 2D Voronoi on the mesh's plane. Chunks can be flat or given a visual thickness. UVs come from a fit of the source mesh's UVs, so textures line up across the cracks. |
 | `VoronoiSolid` | Convex solid meshes: Cube, Sphere, Capsule, Cylinder, or any convex mesh. | 3D Voronoi inside the volume. Surface faces keep the source normals and UVs, so a sphere stays smooth until it breaks. |
+| `VoronoiProp` | Imported models: barrels, crates, barricades, plants. Any shape, any number of child renderers and materials, with or without a `LODGroup`. | 3D Voronoi cells cut out of the model's own triangles. See [Imported models](#imported-models). |
 
-All three derive from `VoronoiFracture`. These settings are shared:
+All of them derive from `VoronoiFracture`. These settings are shared:
 
 | Setting | Meaning |
 | --- | --- |
@@ -52,6 +54,7 @@ All three derive from `VoronoiFracture`. These settings are shared:
 | Chunk Health | Damage a chunk takes before it breaks off. |
 | Debris Lifetime | Seconds before a single broken chunk is destroyed. |
 | Island Lifetime | Seconds before a loose group of chunks is destroyed. 0 keeps it. |
+| Merge Attached Chunks | Draw all attached chunks as one mesh. Off = one renderer per chunk. |
 | Draw Support Graph | Draw bonds and anchors as gizmos in Play mode. |
 
 ### Anchors
@@ -59,11 +62,32 @@ All three derive from `VoronoiFracture`. These settings are shared:
 Anchored chunks hold the rest up. A chunk falls once it has no path through intact neighbours to an anchored chunk.
 
 - `VoronoiWall` and `VoronoiPanel`: any of the plane's **Bottom / Left / Right / Top** edges. A new `VoronoiPanel` is anchored on all four edges, like a pane in a frame.
-- `VoronoiSolid`: **Bottom** (lowest world Y, like a pillar on the ground) and/or **Top** (highest world Y, like something hanging). With no anchors, the first hit turns the rest of the object into one loose rigid body.
+- `VoronoiSolid` and `VoronoiProp`: **Bottom** (lowest world Y, like a pillar on the ground) and/or **Top** (highest world Y, like something hanging). With no anchors, the first hit turns the rest of the object into one loose rigid body.
 
 ### Materials
 
-Chunk meshes have two submeshes: `0` for the original surface and `1` for the faces made by the fracture. They render with the object's material plus the **Interior Material**. With no interior material, the surface material is used for both.
+`VoronoiWall`, `VoronoiPanel` and `VoronoiSolid` chunk meshes have two submeshes: `0` for the original surface and `1` for the faces made by the fracture. They render with the object's material plus the **Interior Material**. With no interior material, the surface material is used for both.
+
+`VoronoiProp` chunks have one submesh per distinct material of the model, in renderer order, then the interior submesh last. With no interior material, the model's first material is used for it.
+
+### Imported models
+
+`VoronoiProp` lays seeds on a grid of **Chunk Size** meters and keeps only those near the model, so empty space (a window, the air around a cactus) gets no chunks. Each cell then cuts the model's triangles, so the intact object looks exactly like the source.
+
+| Setting | Meaning |
+| --- | --- |
+| Chunk Size | Rough chunk size in meters. |
+| Density | kg per m³, for chunk mass. |
+| Renderers | Renderers to fracture. Empty = every active `MeshRenderer` under the object, LOD 0 only when there's a `LODGroup`. Leave effects (smoke cards, particles) out of the list and they stay as they are. |
+| Bond Distance | Chunks this close across a crack hold each other up, so parts that only touch (a plank on a post) stay connected. |
+| Max Colliders Per Chunk | Each separate part inside a chunk gets its own convex collider, up to this many; past that the chunk gets one hull. |
+
+The cut faces depend on how the model is built. Every connected part of a mesh is checked on its own:
+
+- **Watertight parts** (every edge shared by two triangles) get exact cut faces in the interior material, holes included.
+- **Open parts** (single-sided walls, faces left out where nobody looks) have no inside to fill, and any guess would poke through the surface. They are drawn as a thin sheet whose back side uses the interior material, so a broken barrel reads as a thin-walled drum.
+
+When the object fractures, the source renderers, the other LOD levels, the `LODGroup` and the source's non-trigger colliders are turned off.
 
 ## Breaking things from code
 
@@ -102,6 +126,7 @@ Other API:
 | `VoronoiFracture.Reseed(int seed)` | Changes the seed and rebuilds. |
 | `VoronoiFracture.IsAttached(int index)` | Whether a chunk is still part of the object. |
 | `VoronoiFracture.ChunkCount` | Number of chunks. |
+| `VoronoiFracture.UseMergedMesh` | Draw attached chunks as one merged mesh, or one renderer each. Can be changed at runtime. |
 | `VoronoiFracture.Active` | Every enabled fracturable object. |
 
 ## Samples
@@ -111,16 +136,30 @@ In Package Manager, select **Voronoi Destructible** and import **Demo Scenes** f
 - `VoronoiDestructionDemo`: three player-sized walls, one of them hung between two pillars.
 - `VoronoiPanelDemo`: a framed glass Quad, a hanging banner Plane and a thick floor slab.
 - `VoronoiPrimitivesDemo`: a solid Cube, Sphere, Capsule and Cylinder, plus a flat Quad and Plane.
-- `DestructionShooter`: left click fires a bullet, right click fires an explosive, **R** rebuilds with the same seed and **N** picks a new seed. It works with the Input System package or the legacy Input Manager.
+- `MeshPlayground`: a small grid mesh whose vertex and triangle lists you edit by clicking. **1** hides a triangle (what the merged mesh does when a chunk breaks off), **2** deletes it, **3** lifts a vertex, **R** resets.
+- `DestructionShooter`: left click fires a bullet, right click fires an explosive, **R** rebuilds with the same seed, **N** picks a new seed and **M** switches merged rendering on and off, with draw call counts on screen. It works with the Input System package or the legacy Input Manager.
 
-The sample's materials use the Standard shader. In a URP or HDRP project, rebuild the scenes and materials for the active pipeline with **Tools > Voronoi Destruction > Create Demo Scene / Create Panel Demo Scene / Create Primitives Demo Scene**.
+The sample's materials use the Standard shader. In a URP or HDRP project, rebuild the scenes and materials for the active pipeline with **Tools > Voronoi Destruction > Create Demo Scene / Create Panel Demo Scene / Create Primitives Demo Scene / Create Mesh Playground Scene**.
 
 ## Notes
 
-- `VoronoiSolid` reads mesh vertices, so imported models need **Read/Write** turned on in their import settings. Unity's built-in primitives are already readable. `VoronoiPanel` also works without Read/Write, but then the texture is stretched over the panel instead of following the source UVs.
-- A non-convex mesh given to `VoronoiSolid` is fractured as its convex shape.
-- Every Voronoi cell is convex, so chunk colliders are convex `MeshCollider`s that match the chunk exactly.
-- Chunks are put on the source object's layer. `VoronoiPanel` and `VoronoiSolid` turn off the source renderer and colliders after fracturing.
+- `VoronoiSolid` and `VoronoiProp` read mesh vertices, so imported models need **Read/Write** turned on in their import settings. Unity's built-in primitives are already readable. `VoronoiPanel` also works without Read/Write, but then the texture is stretched over the panel instead of following the source UVs.
+- A non-convex mesh given to `VoronoiSolid` is fractured as its convex shape. Use `VoronoiProp` for those.
+- Every Voronoi cell is convex, so `VoronoiWall`, `VoronoiPanel` and `VoronoiSolid` chunk colliders are convex `MeshCollider`s that match the chunk exactly. `VoronoiProp` chunks get one convex collider per part they hold.
+- The fracture runs on the main thread when the object starts, with the cells cut in parallel. A prop of a few thousand triangles takes about 10-50 ms.
+- Chunks are put on the source object's layer. `VoronoiPanel`, `VoronoiSolid` and `VoronoiProp` turn off the source renderers and colliders after fracturing.
+
+## Developing the package
+
+To work on the package from a Unity project, clone this repository next to the project and reference it as a local package in the project's `Packages/manifest.json`:
+
+```json
+"com.majingari.voronoi-destructible": "file:../../Voronoi-Destructible"
+```
+
+The path is relative to the project's `Packages` folder. A local package is editable in place, so changes made from Unity land straight in this repository, ready to commit.
+
+`Samples~` is hidden from Unity. To work on the samples, import them from Package Manager (they go to `Assets/Samples/Voronoi Destructible/<version>/Demo Scenes`), edit them there, then copy the changes back into `Samples~/Demo` before committing. The imported copies keep the same GUIDs, so scenes keep their references.
 
 ## License
 

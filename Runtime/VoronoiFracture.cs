@@ -25,6 +25,11 @@ namespace VoronoiDestruction {
         [Tooltip("Seconds before a loose island (a group of chunks that lost support) is removed. 0 = keep it.")]
         [SerializeField, Min(0f)] private float islandLifetime = 0f;
 
+        [Header("Rendering")]
+        [Tooltip("Draw all attached chunks as one merged mesh (2 draw calls for the whole object) instead of one renderer per chunk. " +
+                 "A chunk only gets its own renderer once it breaks off.")]
+        [SerializeField] private bool mergeAttachedChunks = true;
+
         [Header("Debug")]
         [SerializeField] private bool drawSupportGraph = true;
 
@@ -32,6 +37,9 @@ namespace VoronoiDestruction {
         protected struct ChunkBuild {
             public Mesh render;
             public Mesh collider;
+            // Several convex colliders, used instead of `collider` when set: one chunk of a model can
+            // hold separate parts (a plank and a post), and one hull around both would fill the gap.
+            public Mesh[] colliders;
             public Vector3 pivot;
             public float mass;
             public bool anchored;
@@ -44,6 +52,8 @@ namespace VoronoiDestruction {
             public bool anchored;
             public bool attached;
             public GameObject gameObject;
+            public MeshRenderer renderer;
+            public int mergedPart = -1;
             public readonly List<int> neighbors = new List<int>(8);
         }
 
@@ -56,8 +66,21 @@ namespace VoronoiDestruction {
         private readonly Queue<int> queue = new Queue<int>();
         private readonly List<int> broken = new List<int>();
 
+        private Material[] chunkMaterials;
+        private MergedChunkMesh merged;
+        private MeshRenderer mergedRenderer;
+
         public static IReadOnlyList<VoronoiFracture> Active => active;
         public int ChunkCount => chunks.Length;
+
+        // Can be flipped at runtime to compare: attached chunks are then drawn one renderer each.
+        public bool UseMergedMesh {
+            get => mergeAttachedChunks;
+            set {
+                mergeAttachedChunks = value;
+                ApplyRenderMode();
+            }
+        }
 
         protected int Seed => seed;
         protected float Jitter => jitter;
@@ -142,6 +165,9 @@ namespace VoronoiDestruction {
                 chunks[b].neighbors.Add(a);
             }
 
+            chunkMaterials = materials;
+            BuildMergedMesh();
+            ApplyRenderMode();
             OnFractured();
             timer.Stop();
             Debug.Log($"[{GetType().Name}] {name}: {Describe()} -> {chunks.Length} chunks, {bonds.Count} bonds in {timer.Elapsed.TotalMilliseconds:0.00} ms " +
@@ -182,19 +208,14 @@ namespace VoronoiDestruction {
             DropUnsupportedChunks();
         }
 
-        // Built-in and URP name the normal map _BumpMap, HDRP names it _NormalMap.
         private static bool UsesNormalMap(Material[] materials) {
             foreach (Material material in materials) {
-                if (material != null && (HasTexture(material, "_BumpMap") || HasTexture(material, "_NormalMap"))) {
+                if (material != null && material.HasProperty("_BumpMap") && material.GetTexture("_BumpMap") != null) {
                     return true;
                 }
             }
 
             return false;
-        }
-
-        private static bool HasTexture(Material material, string property) {
-            return material.HasProperty(property) && material.GetTexture(property) != null;
         }
 
         // The chunks replace the source mesh, so hide it and its colliders.
@@ -252,6 +273,10 @@ namespace VoronoiDestruction {
         }
 
         private void SpawnDebris(Chunk chunk, Vector3 hitPoint, Vector3 direction, float impulse) {
+            // The piece leaves the merged mesh (a hole appears there) and draws itself from now on.
+            HideFromMergedMesh(chunk);
+            chunk.renderer.enabled = true;
+
             Transform piece = chunk.gameObject.transform;
             piece.SetParent(null, true);
 
@@ -277,6 +302,28 @@ namespace VoronoiDestruction {
             foreach (int i in island) {
                 chunks[i].attached = false;
                 chunks[i].gameObject.transform.SetParent(root.transform, true);
+                HideFromMergedMesh(chunks[i]);
+            }
+
+            // The island leaves the object's merged mesh as a whole. It moves on its own, so it gets
+            // a merged mesh of its own: built once here, because islands don't break any further.
+            if (mergeAttachedChunks) {
+                var parts = new List<Mesh>(island.Count);
+                var matrices = new List<Matrix4x4>(island.Count);
+                foreach (int i in island) {
+                    Transform piece = chunks[i].gameObject.transform;
+                    parts.Add(chunks[i].gameObject.GetComponent<MeshFilter>().sharedMesh);
+                    matrices.Add(Matrix4x4.TRS(piece.localPosition, piece.localRotation, piece.localScale));
+                }
+
+                var islandMesh = new MergedChunkMesh(parts, matrices, $"{name}_IslandMerged");
+                root.AddComponent<MeshFilter>().sharedMesh = islandMesh.Mesh;
+                root.AddComponent<MeshRenderer>().sharedMaterials = chunkMaterials;
+                root.AddComponent<OwnedMesh>().mesh = islandMesh.Mesh;
+            } else {
+                foreach (int i in island) {
+                    chunks[i].renderer.enabled = true;
+                }
             }
 
             AddBody(root, mass);
@@ -301,15 +348,65 @@ namespace VoronoiDestruction {
             go.transform.SetParent(transform, false);
             go.transform.localPosition = build.pivot;
 
-            // Convex is exact here: every Voronoi cell is convex.
-            var meshCollider = go.AddComponent<MeshCollider>();
-            meshCollider.convex = true;
-            meshCollider.sharedMesh = build.collider;
+            // Convex is exact for cells of a convex shape: every Voronoi cell is convex.
+            Mesh[] colliderMeshes = build.colliders ?? new[] { build.collider };
+            foreach (Mesh colliderMesh in colliderMeshes) {
+                var meshCollider = go.AddComponent<MeshCollider>();
+                meshCollider.convex = true;
+                meshCollider.sharedMesh = colliderMesh;
+            }
 
             go.AddComponent<MeshFilter>().sharedMesh = build.render;
-            go.AddComponent<MeshRenderer>().sharedMaterials = materials;
-            go.AddComponent<FractureChunk>().Init(this, index, build.render, build.collider);
+            MeshRenderer chunkRenderer = go.AddComponent<MeshRenderer>();
+            chunkRenderer.sharedMaterials = materials;
+            chunks[index].renderer = chunkRenderer;
+            go.AddComponent<FractureChunk>().Init(this, index, build.render, colliderMeshes);
             return go;
+        }
+
+        // One mesh holding every attached chunk, built once per fracture.
+        private void BuildMergedMesh() {
+            var parts = new List<Mesh>(chunks.Length);
+            var matrices = new List<Matrix4x4>(chunks.Length);
+            foreach (Chunk chunk in chunks) {
+                if (!chunk.attached) {
+                    continue;
+                }
+
+                chunk.mergedPart = parts.Count;
+                parts.Add(chunk.gameObject.GetComponent<MeshFilter>().sharedMesh);
+                matrices.Add(Matrix4x4.Translate(chunk.pivot));
+            }
+
+            merged = new MergedChunkMesh(parts, matrices, $"{name}_Merged");
+            var go = new GameObject("MergedChunks");
+            go.layer = gameObject.layer;
+            go.transform.SetParent(transform, false);
+            go.AddComponent<MeshFilter>().sharedMesh = merged.Mesh;
+            mergedRenderer = go.AddComponent<MeshRenderer>();
+            mergedRenderer.sharedMaterials = chunkMaterials;
+            go.AddComponent<OwnedMesh>().mesh = merged.Mesh;
+        }
+
+        // Attached chunks are drawn either by the merged mesh or one renderer each, never both.
+        private void ApplyRenderMode() {
+            if (mergedRenderer != null) {
+                mergedRenderer.enabled = mergeAttachedChunks;
+            }
+
+            bool drawEach = !mergeAttachedChunks || mergedRenderer == null;
+            foreach (Chunk chunk in chunks) {
+                if (chunk.attached && chunk.renderer != null) {
+                    chunk.renderer.enabled = drawEach;
+                }
+            }
+        }
+
+        private void HideFromMergedMesh(Chunk chunk) {
+            if (merged != null && chunk.mergedPart >= 0) {
+                merged.Hide(chunk.mergedPart);
+                chunk.mergedPart = -1;
+            }
         }
 
         private void ClearChunks() {
@@ -319,6 +416,12 @@ namespace VoronoiDestruction {
                 }
             }
 
+            if (mergedRenderer != null) {
+                Destroy(mergedRenderer.gameObject);
+            }
+
+            merged = null;
+            mergedRenderer = null;
             chunks = new Chunk[0];
             visited = new bool[0];
             bonds.Clear();

@@ -175,7 +175,7 @@ namespace VoronoiDestruction {
         }
 
         // Closest point on triangle abc to p, as barycentric weights (Ericson, Real-Time Collision Detection 5.1.5).
-        private static void ClosestOnTriangle(Double3 p, Double3 a, Double3 b, Double3 c, out double u, out double v, out double w) {
+        internal static void ClosestOnTriangle(Double3 p, Double3 a, Double3 b, Double3 c, out double u, out double v, out double w) {
             Double3 ab = b - a, ac = c - a, ap = p - a;
             double d1 = Double3.Dot(ab, ap), d2 = Double3.Dot(ac, ap);
             if (d1 <= 0 && d2 <= 0) {
@@ -484,14 +484,22 @@ namespace VoronoiDestruction {
 
             // Cells don't depend on each other, so they're built in parallel. A cell's math is the
             // same whichever thread runs it, so the result stays deterministic.
-            Parallel.For(0, n, i => cells[i] = ComputeCell(i, seeds, shape, padding));
+            Parallel.For(0, n, i => cells[i] = ComputeCell(i, seeds, shape, shape.min - padding, shape.max + padding));
             return cells;
         }
 
-        private static ConvexCell ComputeCell(int index, IReadOnlyList<Double3> seeds, ConvexShape shape, Double3 padding) {
+        // Plain Voronoi cells inside a box, for shapes that aren't convex: the caller clips its own
+        // geometry against each cell's bisector faces (tag >= 0). Box faces keep tag -1.
+        public static ConvexCell[] ComputeCells(IReadOnlyList<Double3> seeds, Double3 min, Double3 max) {
+            var cells = new ConvexCell[seeds.Count];
+            Parallel.For(0, seeds.Count, i => cells[i] = ComputeCell(i, seeds, null, min, max));
+            return cells;
+        }
+
+        private static ConvexCell ComputeCell(int index, IReadOnlyList<Double3> seeds, ConvexShape shape, Double3 boxMin, Double3 boxMax) {
             int n = seeds.Count;
             Double3 seed = seeds[index];
-            ConvexCell cell = ConvexCell.Box(shape.min - padding, shape.max + padding);
+            ConvexCell cell = ConvexCell.Box(boxMin, boxMax);
 
             // Bisector planes, nearest seed first: the cell shrinks fast, and once a seed is more
             // than twice the cell's radius away, no remaining seed can cut it.
@@ -528,6 +536,10 @@ namespace VoronoiDestruction {
                 if (result == ClipResult.Clipped) {
                     radius = cell.MaxDistance(seed);
                 }
+            }
+
+            if (shape == null) {
+                return cell;
             }
 
             // Shape planes, nearest first, with the same early exit: every point of the cell is

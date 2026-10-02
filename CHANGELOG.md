@@ -4,6 +4,17 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project uses [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - 2026-10-02
+### Added
+- `VoronoiProp`: fractures imported models, convex or not, closed or not. It covers every child renderer and material (LOD 0 only when there's a `LODGroup`). Chunks are cut out of the model's own triangles, so the surface keeps its UVs, normal maps and materials. Watertight parts get exact cut faces, holes included. Open parts (single-sided walls, missing back faces) show a thin sheet with an interior-colored back side instead.
+- Attached chunks render as one merged mesh per object (one draw call per material) instead of one renderer per chunk. A chunk gets its own renderer once it breaks off. Toggle with **Merge Attached Chunks** in the Inspector, or `VoronoiFracture.UseMergedMesh` at runtime.
+- A chunk can have several convex colliders, one per separate part it holds.
+- **Make Selected Destructible** adds `VoronoiProp` to imported models and to objects whose meshes sit on child objects, and warns about meshes without Read/Write.
+- Demo sample: **Mesh Playground** scene, and **M** in `DestructionShooter` switches between merged and per-chunk rendering, with draw call and SetPass counts on screen.
+
+### Fixed
+- The sample's `WallSurface` and `WallInterior` materials were empty files.
+
 ## [0.1.0] - 2026-10-01
 ### Added
 - `VoronoiWall`, `VoronoiPanel` and `VoronoiSolid` fracture components, built on `VoronoiFracture` and `PlanarFracture`.
@@ -11,4 +22,5 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - Editor menu **Tools > Voronoi Destruction > Make Selected Destructible**.
 - **Demo Scenes** sample with wall, panel and primitive scenes, a scene generator for the active render pipeline, and a click-to-shoot camera.
 
+[0.2.0]: https://github.com/GePrasetyo/Voronoi-Destructible/releases/tag/v0.2.0
 [0.1.0]: https://github.com/GePrasetyo/Voronoi-Destructible/releases/tag/v0.1.0
