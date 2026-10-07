@@ -23,15 +23,20 @@ namespace VoronoiDestruction {
             var normals = new List<Vector3>();
             var tangents = new List<Vector4>();
             var uvs = new List<Vector2>();
+            var extraUvs = new List<Vector3>();
             var partVertices = new List<Vector3>();
             var partNormals = new List<Vector3>();
             var partTangents = new List<Vector4>();
             var partUvs = new List<Vector2>();
+            var partExtraUvs = new List<Vector3>();
             var partIndices = new List<int>();
             bool hasTangents = parts.Count > 0;
+            // UV3 (e.g. smoothed outline normals) survives the merge when every part carries it.
+            bool hasExtraUvs = parts.Count > 0;
             int submeshCount = 0;
             foreach (Mesh part in parts) {
                 hasTangents &= part.HasVertexAttribute(VertexAttribute.Tangent);
+                hasExtraUvs &= part.HasVertexAttribute(VertexAttribute.TexCoord3);
                 submeshCount = Mathf.Max(submeshCount, part.subMeshCount);
             }
 
@@ -55,10 +60,18 @@ namespace VoronoiDestruction {
                     part.GetTangents(partTangents);
                 }
 
+                if (hasExtraUvs) {
+                    part.GetUVs(3, partExtraUvs);
+                }
+
                 for (int v = 0; v < partVertices.Count; v++) {
                     vertices.Add(toSpace.MultiplyPoint3x4(partVertices[v]));
                     normals.Add(normalMatrix.MultiplyVector(partNormals[v]).normalized);
                     uvs.Add(partUvs[v]);
+                    if (hasExtraUvs) {
+                        extraUvs.Add(normalMatrix.MultiplyVector(partExtraUvs[v]));
+                    }
+
                     if (hasTangents) {
                         Vector4 t = partTangents[v];
                         Vector3 direction = toSpace.MultiplyVector(t).normalized;
@@ -87,6 +100,10 @@ namespace VoronoiDestruction {
             Mesh.SetVertices(vertices);
             Mesh.SetNormals(normals);
             Mesh.SetUVs(0, uvs);
+            if (hasExtraUvs) {
+                Mesh.SetUVs(3, extraUvs);
+            }
+
             if (hasTangents) {
                 Mesh.SetTangents(tangents);
             }
