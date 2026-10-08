@@ -25,6 +25,19 @@ namespace VoronoiDestruction {
         [Tooltip("Seconds before a loose island (a group of chunks that lost support) is removed. 0 = keep it.")]
         [SerializeField, Min(0f)] private float islandLifetime = 0f;
 
+        [Header("Physics")]
+        [Tooltip("Keep the object's own colliders while no chunk has broken off; the chunk colliders take over at the first break. " +
+                 "A loose prop then simulates as one simple shape instead of a compound of every chunk hull.")]
+        [SerializeField] private bool solidUntilBroken;
+        [Tooltip("Layer a chunk moves to when it breaks off (-1: keeps the object's layer). Lets debris skip collisions that don't matter.")]
+        [SerializeField] private int debrisLayer = -1;
+        [Tooltip("Interpolate broken chunks' rendering between physics steps (smoother, but costs per piece).")]
+        [SerializeField] private bool interpolateDebris = true;
+        [Tooltip("Continuous collision for broken chunks (stops fast pieces tunnelling, costs per piece). Off: discrete.")]
+        [SerializeField] private bool continuousDebris = true;
+        [Tooltip("A broken chunk keeps only its largest collider (chunks of a model can carry several).")]
+        [SerializeField] private bool singleHullDebris;
+
         [Header("Rendering")]
         [Tooltip("Draw all attached chunks as one merged mesh (2 draw calls for the whole object) instead of one renderer per chunk. " +
                  "A chunk only gets its own renderer once it breaks off.")]
@@ -59,6 +72,14 @@ namespace VoronoiDestruction {
 
         private static readonly List<VoronoiFracture> active = new List<VoronoiFracture>();
 
+        /// <summary>
+        /// Most broken chunks alive at once across every fracture (0: no limit). Past it the oldest piece goes first, so a
+        /// big blast can't fill the scene with physics bodies.
+        /// </summary>
+        public static int MaxLiveDebris = 0;
+
+        private static readonly Queue<GameObject> liveDebris = new Queue<GameObject>();
+
         private Chunk[] chunks = new Chunk[0];
         private bool[] visited = new bool[0];
         private readonly List<ChunkBuild> builds = new List<ChunkBuild>();
@@ -67,11 +88,19 @@ namespace VoronoiDestruction {
         private readonly List<int> broken = new List<int>();
 
         private Material[] chunkMaterials;
+        private readonly List<Collider> sourceColliders = new List<Collider>();
+        private bool split = true;
         private MergedChunkMesh merged;
         private MeshRenderer mergedRenderer;
 
         public static IReadOnlyList<VoronoiFracture> Active => active;
         public int ChunkCount => chunks.Length;
+
+        /// <summary>True once the chunk colliders are live (always, unless <c>solidUntilBroken</c> keeps the object whole until a first break).</summary>
+        public bool IsSplit => split;
+
+        /// <summary>Raised when the chunk colliders take over from the object's own (colliders changed: recompute anything cached from them).</summary>
+        public event Action Split;
 
         // Can be flipped at runtime to compare: attached chunks are then drawn one renderer each.
         public bool UseMergedMesh {
@@ -169,6 +198,8 @@ namespace VoronoiDestruction {
             BuildMergedMesh();
             ApplyRenderMode();
             OnFractured();
+            // After the shape hid its source (colliders included): a solid-until-broken object takes them back.
+            ApplyColliderMode();
             timer.Stop();
             Debug.Log($"[{GetType().Name}] {name}: {Describe()} -> {chunks.Length} chunks, {bonds.Count} bonds in {timer.Elapsed.TotalMilliseconds:0.00} ms " +
                       "(Voronoi, meshes and colliders)", this);
@@ -200,6 +231,7 @@ namespace VoronoiDestruction {
                 return;
             }
 
+            SplitColliders();
             foreach (int i in broken) {
                 chunks[i].attached = false;
                 SpawnDebris(chunks[i], worldPoint, direction, impulse);
@@ -283,10 +315,112 @@ namespace VoronoiDestruction {
             Vector3 away = piece.position - hitPoint;
             away = away.sqrMagnitude > 1e-6f ? away.normalized : direction;
 
-            Rigidbody body = AddBody(chunk.gameObject, chunk.mass);
+            PrepareDebris(chunk.gameObject);
+            Rigidbody body = AddBody(chunk.gameObject, chunk.mass, interpolateDebris, continuousDebris);
             body.AddForce((direction.normalized + away) * (0.5f * impulse), ForceMode.VelocityChange);
             body.AddTorque(Random.insideUnitSphere * impulse, ForceMode.VelocityChange);
             Destroy(chunk.gameObject, debrisLifetime);
+            TrackDebris(chunk.gameObject);
+        }
+
+        /// <summary>A breaking chunk moves to the debris layer and, if asked, keeps only its largest collider.</summary>
+        private void PrepareDebris(GameObject piece) {
+            if (debrisLayer >= 0) {
+                piece.layer = debrisLayer;
+            }
+
+            if (!singleHullDebris) {
+                return;
+            }
+
+            MeshCollider[] hulls = piece.GetComponents<MeshCollider>();
+            if (hulls.Length < 2) {
+                return;
+            }
+
+            MeshCollider largest = hulls[0];
+            float largestSize = Size(largest);
+            for (int i = 1; i < hulls.Length; i++) {
+                float size = Size(hulls[i]);
+                if (size > largestSize) {
+                    largest = hulls[i];
+                    largestSize = size;
+                }
+            }
+
+            foreach (MeshCollider hull in hulls) {
+                hull.enabled = hull == largest;
+            }
+        }
+
+        private static float Size(MeshCollider hull) {
+            Mesh mesh = hull.sharedMesh;
+            return mesh != null ? mesh.bounds.size.sqrMagnitude : 0f;
+        }
+
+        /// <summary>Counts a broken chunk against <see cref="MaxLiveDebris"/>, removing the oldest pieces past it.</summary>
+        private static void TrackDebris(GameObject piece) {
+            if (MaxLiveDebris <= 0) {
+                return;
+            }
+
+            liveDebris.Enqueue(piece);
+            while (liveDebris.Count > MaxLiveDebris) {
+                GameObject oldest = liveDebris.Dequeue();
+                if (oldest != null) {
+                    Destroy(oldest);
+                }
+            }
+
+            // Pieces that already expired leave the front of the queue.
+            while (liveDebris.Count > 0 && liveDebris.Peek() == null) {
+                liveDebris.Dequeue();
+            }
+        }
+
+        /// <summary>Whole while intact (<c>solidUntilBroken</c>): the object's own colliders stand in for the chunks'.</summary>
+        private void ApplyColliderMode() {
+            sourceColliders.Clear();
+            split = !solidUntilBroken;
+            if (split) {
+                return;
+            }
+
+            foreach (Collider own in GetComponents<Collider>()) {
+                sourceColliders.Add(own);
+                own.enabled = true;
+            }
+
+            SetChunkCollidersEnabled(false);
+        }
+
+        /// <summary>The first break: the chunk colliders take over from the object's own.</summary>
+        private void SplitColliders() {
+            if (split) {
+                return;
+            }
+
+            split = true;
+            foreach (Collider own in sourceColliders) {
+                if (own != null) {
+                    own.enabled = false;
+                }
+            }
+
+            SetChunkCollidersEnabled(true);
+            Split?.Invoke();
+        }
+
+        private void SetChunkCollidersEnabled(bool enabled) {
+            foreach (Chunk chunk in chunks) {
+                if (chunk.gameObject == null) {
+                    continue;
+                }
+
+                foreach (Collider hull in chunk.gameObject.GetComponents<Collider>()) {
+                    hull.enabled = enabled;
+                }
+            }
         }
 
         private void SpawnIsland(List<int> island) {
@@ -326,17 +460,18 @@ namespace VoronoiDestruction {
                 }
             }
 
-            AddBody(root, mass);
+            SplitColliders();
+            AddBody(root, mass, true, true);
             if (islandLifetime > 0f) {
                 Destroy(root, islandLifetime);
             }
         }
 
-        private static Rigidbody AddBody(GameObject target, float mass) {
+        private static Rigidbody AddBody(GameObject target, float mass, bool interpolate, bool continuous) {
             var body = target.AddComponent<Rigidbody>();
             body.mass = mass;
-            body.interpolation = RigidbodyInterpolation.Interpolate;
-            body.collisionDetectionMode = CollisionDetectionMode.ContinuousSpeculative;
+            body.interpolation = interpolate ? RigidbodyInterpolation.Interpolate : RigidbodyInterpolation.None;
+            body.collisionDetectionMode = continuous ? CollisionDetectionMode.ContinuousSpeculative : CollisionDetectionMode.Discrete;
             return body;
         }
 
@@ -422,6 +557,8 @@ namespace VoronoiDestruction {
 
             merged = null;
             mergedRenderer = null;
+            sourceColliders.Clear();
+            split = true;
             chunks = new Chunk[0];
             visited = new bool[0];
             bonds.Clear();
