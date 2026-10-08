@@ -4,6 +4,10 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+### Fixed
+- `VoronoiProp`: open parts no longer show a dark line where the model hides a triangle wound against its own normals (for example a sliver folded under the surface). Such triangles are still drawn as before, but they no longer get an interior-colored back side, which used to face outward and z-fight with the real surface.
+
 ## [0.2.0] - 2026-10-02
 ### Added
 - `VoronoiProp`: fractures imported models, convex or not, closed or not. It covers every child renderer and material (LOD 0 only when there's a `LODGroup`). Chunks are cut out of the model's own triangles, so the surface keeps its UVs, normal maps and materials. Watertight parts get exact cut faces, holes included. Open parts (single-sided walls, missing back faces) show a thin sheet with an interior-colored back side instead.

@@ -260,6 +260,7 @@ namespace VoronoiDestruction {
             var triangles = new List<int>();
             var triangleMaterial = new List<int>();
             var triangleShell = new List<int>();
+            var triangleBackward = new List<bool>();
             var meshVertices = new List<Vector3>();
             var meshNormals = new List<Vector3>();
             var meshTangents = new List<Vector4>();
@@ -330,6 +331,7 @@ namespace VoronoiDestruction {
                         triangles.Add(baseVertex + c);
                         triangleMaterial.Add(slot);
                         triangleShell.Add(shellBase + shells[a]);
+                        triangleBackward.Add(meshHasNormals && FacesAgainstNormals(positions, normals, baseVertex + a, baseVertex + b, baseVertex + c, scale));
                     }
                 }
             }
@@ -360,6 +362,7 @@ namespace VoronoiDestruction {
                 triangleMaterial = triangleMaterial.ToArray(),
                 triangleShell = triangleShell.ToArray(),
                 shellClosed = shellClosed.ToArray(),
+                triangleBackward = triangleBackward.ToArray(),
                 triangleMin = triangleMin,
                 triangleMax = triangleMax,
                 materialCount = materials.Count,
@@ -370,6 +373,14 @@ namespace VoronoiDestruction {
             };
             sourceTriangles = triangleCount;
             return true;
+        }
+
+        // One of the model's back faces: a triangle wound against its own vertex normals. Positions
+        // are scaled and normals aren't, so a normal goes into scaled space divided by the scale.
+        private static bool FacesAgainstNormals(List<Double3> positions, List<Vector3> normals, int a, int b, int c, Vector3 scale) {
+            Double3 face = Double3.Cross(positions[b] - positions[a], positions[c] - positions[a]);
+            Vector3 n = normals[a] + normals[b] + normals[c];
+            return face.x * n.x / scale.x + face.y * n.y / scale.y + face.z * n.z / scale.z < 0;
         }
 
         // Shell = triangles connected through shared corners. UV seams and hard edges split

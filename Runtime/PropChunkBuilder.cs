@@ -17,6 +17,9 @@ namespace VoronoiDestruction {
         public int[] triangleShell;
         // Per shell: watertight (every edge shared by two triangles), so it has an inside a cut can show.
         public bool[] shellClosed;
+        // Per triangle: wound against its own normals, i.e. one of the model's back faces (often a
+        // sliver folded under the real surface). Culling never draws it.
+        public bool[] triangleBackward;
         public Double3[] triangleMin;
         public Double3[] triangleMax;
         public int materialCount;
@@ -86,6 +89,8 @@ namespace VoronoiDestruction {
 
         private sealed class Piece {
             public readonly List<int> triangles = new List<int>();
+            // Open shells: the triangles that get a back side.
+            public readonly List<int> sheet = new List<int>();
         }
 
         private readonly ConvexCell cell;
@@ -151,10 +156,8 @@ namespace VoronoiDestruction {
                 CloseCut(pieces[shell], PlaneOf(tag), cut.Value);
             }
 
-            foreach (KeyValuePair<int, Piece> piece in pieces) {
-                if (!source.shellClosed[piece.Key]) {
-                    AddBackFaces(piece.Value);
-                }
+            foreach (Piece piece in pieces.Values) {
+                AddBackFaces(piece);
             }
 
             Finish();
@@ -163,11 +166,11 @@ namespace VoronoiDestruction {
         private void AddBackFaces(Piece piece) {
             var twins = new Dictionary<int, int>();
             List<int> interior = chunk.submeshes[InteriorSubmesh];
-            int count = piece.triangles.Count;
-            for (int k = 0; k < count; k += 3) {
-                int a = Twin(piece.triangles[k], twins);
-                int b = Twin(piece.triangles[k + 1], twins);
-                int c = Twin(piece.triangles[k + 2], twins);
+            List<int> sheet = piece.sheet;
+            for (int k = 0; k < sheet.Count; k += 3) {
+                int a = Twin(sheet[k], twins);
+                int b = Twin(sheet[k + 1], twins);
+                int c = Twin(sheet[k + 2], twins);
                 interior.Add(a);
                 interior.Add(c);
                 interior.Add(b);
@@ -215,8 +218,11 @@ namespace VoronoiDestruction {
             }
 
             List<int> target = chunk.submeshes[source.triangleMaterial[t]];
+            // An open shell gets a back side, except where the model already has a back face:
+            // that one's back side would face out, flat on the real surface, and z-fight with it.
+            List<int> sheet = source.shellClosed[shell] || source.triangleBackward[t] ? null : piece.sheet;
             if (inside) {
-                AddTriangle(target, piece, SourceVertex(ia), SourceVertex(ib), SourceVertex(ic));
+                AddTriangle(target, piece, SourceVertex(ia), SourceVertex(ib), SourceVertex(ic), sheet);
                 return;
             }
 
@@ -241,7 +247,7 @@ namespace VoronoiDestruction {
             int previous = VertexOf(polygon[1]);
             for (int k = 2; k < polygon.Count; k++) {
                 int current = VertexOf(polygon[k]);
-                AddTriangle(target, piece, first, previous, current);
+                AddTriangle(target, piece, first, previous, current, sheet);
                 previous = current;
             }
 
@@ -667,7 +673,7 @@ namespace VoronoiDestruction {
             }
         }
 
-        private void AddTriangle(List<int> target, Piece piece, int a, int b, int c) {
+        private void AddTriangle(List<int> target, Piece piece, int a, int b, int c, List<int> sheet = null) {
             if (a == b || b == c || a == c || Double3.Cross(positions[b] - positions[a], positions[c] - positions[a]).SqrMagnitude < 1e-24) {
                 return;
             }
@@ -678,6 +684,11 @@ namespace VoronoiDestruction {
             piece.triangles.Add(a);
             piece.triangles.Add(b);
             piece.triangles.Add(c);
+            if (sheet != null) {
+                sheet.Add(a);
+                sheet.Add(b);
+                sheet.Add(c);
+            }
         }
 
         private int SourceVertex(int index) {
