@@ -128,6 +128,8 @@ Other API:
 | `VoronoiFracture.ChunkCount` | Number of chunks. |
 | `VoronoiFracture.UseMergedMesh` | Draw attached chunks as one merged mesh, or one renderer each. Can be changed at runtime. |
 | `VoronoiFracture.Active` | Every enabled fracturable object. |
+| `VoronoiFracture.Fractured` | Raised when `Fracture()` (or `Reseed`) has built the chunks: the object's renderers and colliders were replaced. |
+| `VoronoiFracture.Split` | Raised when the chunk colliders take over from the object's own colliders. |
 
 ## Samples
 

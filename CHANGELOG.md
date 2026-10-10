@@ -5,6 +5,9 @@ All notable changes to this package are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Added
+- `VoronoiFracture.Fractured` event, raised when `Fracture()` (or `Reseed`) has built the chunks, merged mesh and colliders, so code that caches the object's renderers or colliders can refresh them.
+
 ### Fixed
 - `VoronoiProp`: open parts no longer show a dark line where the model hides a triangle wound against its own normals (for example a sliver folded under the surface). Such triangles are still drawn as before, but they no longer get an interior-colored back side, which used to face outward and z-fight with the real surface.
 

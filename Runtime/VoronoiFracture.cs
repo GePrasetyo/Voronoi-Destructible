@@ -102,6 +102,12 @@ namespace VoronoiDestruction {
         /// <summary>Raised when the chunk colliders take over from the object's own (colliders changed: recompute anything cached from them).</summary>
         public event Action Split;
 
+        /// <summary>
+        /// Raised when <see cref="Fracture"/> has built the chunks, their merged mesh and their colliders: the renderers
+        /// and colliders that make up the object were replaced (recompute anything cached from them).
+        /// </summary>
+        public event Action Fractured;
+
         // Can be flipped at runtime to compare: attached chunks are then drawn one renderer each.
         public bool UseMergedMesh {
             get => mergeAttachedChunks;
@@ -203,6 +209,7 @@ namespace VoronoiDestruction {
             timer.Stop();
             Debug.Log($"[{GetType().Name}] {name}: {Describe()} -> {chunks.Length} chunks, {bonds.Count} bonds in {timer.Elapsed.TotalMilliseconds:0.00} ms " +
                       "(Voronoi, meshes and colliders)", this);
+            Fractured?.Invoke();
         }
 
         public bool IsAttached(int index) => index >= 0 && index < chunks.Length && chunks[index].attached;
