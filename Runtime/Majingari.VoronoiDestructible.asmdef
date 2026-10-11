@@ -1,7 +1,11 @@
 {
     "name": "Majingari.VoronoiDestructible",
     "rootNamespace": "VoronoiDestruction",
-    "references": [],
+    "references": [
+        "Unity.Burst",
+        "Unity.Collections",
+        "Unity.Mathematics"
+    ],
     "includePlatforms": [],
     "excludePlatforms": [],
     "allowUnsafeCode": false,

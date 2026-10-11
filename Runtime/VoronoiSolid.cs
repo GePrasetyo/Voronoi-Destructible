@@ -1,6 +1,10 @@
 using System;
 using System.Collections.Generic;
+using Unity.Collections;
+using Unity.Jobs;
+using Unity.Mathematics;
 using UnityEngine;
+using VoronoiDestruction.Jobs;
 
 namespace VoronoiDestruction {
     // 3D Voronoi fracture of a solid convex mesh: Unity's Cube, Sphere, Capsule and Cylinder
@@ -93,10 +97,220 @@ namespace VoronoiDestruction {
             return true;
         }
 
-        protected override string Describe() => $"{shapeMesh.name}, {shape.volume:0.###} m^3, {seedCount} seeds";
+        // The same cut and chunks as GenerateChunks, on worker threads: the cells (SolidCellsJob), then each cell's render and
+        // collider mesh data, pivot, mass, anchoring and bonds (SolidChunkMeshJob).
+        protected override ChunkJob ScheduleChunks() {
+            Vector3 scale = WorldScale();
+            if (!TryGetShape(scale, out ConvexShape convex)) {
+                return null;
+            }
+
+            List<Double3> seedList = GenerateSeeds(convex);
+            seedCount = seedList.Count;
+            WorldHeightRange(convex.vertices, scale, out float objectBottom, out float objectTop);
+            return new SolidJob(convex, seedList, scale, interiorUvScale, NeedsTangents, density, transform.localToWorldMatrix,
+                anchorBottom, anchorTop, objectBottom, objectTop, Mathf.Max(0.01f, (objectTop - objectBottom) * 0.02f));
+        }
+
+        private sealed class SolidJob : ChunkJob {
+            private readonly int count;
+            private NativeArray<double3> seeds;
+            private NativeArray<ShapePlane> planes;
+            private SolidShapeData shape;
+            private NativeStream cells;
+            private NativeStream bondStream;
+            private NativeArray<SolidChunkInfo> chunkInfos;
+            private NativeArray<UnityEngine.Rendering.VertexAttributeDescriptor> renderLayout;
+            private NativeArray<UnityEngine.Rendering.VertexAttributeDescriptor> tangentLayout;
+            private NativeArray<UnityEngine.Rendering.VertexAttributeDescriptor> positionLayout;
+            private Mesh.MeshDataArray renderData;
+            private Mesh.MeshDataArray colliderData;
+            private bool meshDataOwned;
+
+            public SolidJob(ConvexShape convex, List<Double3> seedList, Vector3 scale, float interiorUvScale, bool tangents, float density,
+                            Matrix4x4 localToWorld, bool anchorBottom, bool anchorTop, float objectBottom, float objectTop, float tolerance) {
+                count = seedList.Count;
+                seeds = new NativeArray<double3>(count, Allocator.Persistent);
+                for (int i = 0; i < count; i++) {
+                    seeds[i] = new double3(seedList[i].x, seedList[i].y, seedList[i].z);
+                }
+
+                planes = new NativeArray<ShapePlane>(convex.groups.Count, Allocator.Persistent);
+                for (int g = 0; g < convex.groups.Count; g++) {
+                    ConvexShape.PlaneGroup group = convex.groups[g];
+                    planes[g] = new ShapePlane { normal = new double3(group.normal.x, group.normal.y, group.normal.z), offset = group.offset };
+                }
+
+                shape = Flatten(convex);
+                cells = new NativeStream(count, Allocator.Persistent);
+                bondStream = new NativeStream(count, Allocator.Persistent);
+                chunkInfos = new NativeArray<SolidChunkInfo>(count, Allocator.Persistent);
+                renderLayout = SolidChunkMeshJob.Layout(true, false, Allocator.Persistent);
+                tangentLayout = SolidChunkMeshJob.Layout(true, true, Allocator.Persistent);
+                positionLayout = SolidChunkMeshJob.Layout(false, false, Allocator.Persistent);
+                renderData = Mesh.AllocateWritableMeshData(count);
+                colliderData = Mesh.AllocateWritableMeshData(count);
+                meshDataOwned = true;
+
+                Double3 padding = (convex.max - convex.min) * 0.01 + new Double3(1e-4, 1e-4, 1e-4);
+                Double3 boxMin = convex.min - padding, boxMax = convex.max + padding;
+                JobHandle cut = new SolidCellsJob {
+                    seeds = seeds,
+                    planes = planes,
+                    boxMin = new double3(boxMin.x, boxMin.y, boxMin.z),
+                    boxMax = new double3(boxMax.x, boxMax.y, boxMax.z),
+                    cells = cells.AsWriter()
+                }.Schedule(count, 1);
+                Handle = new SolidChunkMeshJob {
+                    cells = cells.AsReader(),
+                    shape = shape,
+                    scale = scale,
+                    interiorUvScale = interiorUvScale,
+                    computeTangents = tangents,
+                    density = density,
+                    localToWorld = localToWorld,
+                    anchorBottom = anchorBottom,
+                    anchorTop = anchorTop,
+                    objectBottom = objectBottom,
+                    objectTop = objectTop,
+                    anchorTolerance = tolerance,
+                    renderLayout = renderLayout,
+                    tangentLayout = tangentLayout,
+                    positionLayout = positionLayout,
+                    renderMeshes = renderData,
+                    colliderMeshes = colliderData,
+                    chunks = chunkInfos,
+                    bonds = bondStream.AsWriter()
+                }.Schedule(count, 1, cut);
+            }
+
+            public override void Collect(List<ChunkBuild> output, List<(int a, int b)> bondPairs) {
+                var renders = new Mesh[count];
+                var colliders = new Mesh[count];
+                for (int i = 0; i < count; i++) {
+                    renders[i] = new Mesh { name = "VoronoiSolidChunk" };
+                    colliders[i] = new Mesh { name = "VoronoiChunkCollider" };
+                }
+
+                const UnityEngine.Rendering.MeshUpdateFlags flags = UnityEngine.Rendering.MeshUpdateFlags.DontRecalculateBounds |
+                                                                    UnityEngine.Rendering.MeshUpdateFlags.DontValidateIndices;
+                Mesh.ApplyAndDisposeWritableMeshData(renderData, renders, flags);
+                Mesh.ApplyAndDisposeWritableMeshData(colliderData, colliders, flags);
+                meshDataOwned = false;
+
+                for (int i = 0; i < count; i++) {
+                    SolidChunkInfo info = chunkInfos[i];
+                    if (!info.valid) {
+                        Discard(renders[i]);
+                        Discard(colliders[i]);
+                        output.Add(default);
+                        continue;
+                    }
+
+                    renders[i].bounds = info.renderBounds;
+                    colliders[i].bounds = info.colliderBounds;
+                    output.Add(new ChunkBuild { render = renders[i], collider = colliders[i], pivot = info.pivot, mass = info.mass, anchored = info.anchored });
+                }
+
+                // Each shared face is reported by both of its cells: one bond per pair, in a fixed order.
+                var pairs = new SortedSet<long>();
+                NativeStream.Reader reader = bondStream.AsReader();
+                for (int i = 0; i < count; i++) {
+                    int bonds = reader.BeginForEachIndex(i);
+                    for (int k = 0; k < bonds; k++) {
+                        int j = reader.Read<int>();
+                        pairs.Add((long)Math.Min(i, j) * count + Math.Max(i, j));
+                    }
+
+                    reader.EndForEachIndex();
+                }
+
+                foreach (long key in pairs) {
+                    bondPairs.Add(((int)(key / count), (int)(key % count)));
+                }
+            }
+
+            public override void Dispose() {
+                if (meshDataOwned) {
+                    renderData.Dispose();
+                    colliderData.Dispose();
+                    meshDataOwned = false;
+                }
+
+                seeds.Dispose();
+                planes.Dispose();
+                renderLayout.Dispose();
+                tangentLayout.Dispose();
+                positionLayout.Dispose();
+                shape.Dispose();
+                cells.Dispose();
+                bondStream.Dispose();
+                chunkInfos.Dispose();
+            }
+
+            private static SolidShapeData Flatten(ConvexShape convex) {
+                int vertexCount = convex.vertices.Length;
+                var data = new SolidShapeData {
+                    vertices = new NativeArray<double3>(vertexCount, Allocator.Persistent),
+                    normals = new NativeArray<float3>(convex.normals.Length == vertexCount ? vertexCount : 0, Allocator.Persistent),
+                    uvs = new NativeArray<float2>(convex.uvs.Length == vertexCount ? vertexCount : 0, Allocator.Persistent),
+                    triangles = new NativeArray<int>(convex.triangles, Allocator.Persistent),
+                    groupTriangleRanges = new NativeArray<int2>(convex.groups.Count, Allocator.Persistent)
+                };
+
+                for (int i = 0; i < vertexCount; i++) {
+                    data.vertices[i] = new double3(convex.vertices[i].x, convex.vertices[i].y, convex.vertices[i].z);
+                }
+
+                for (int i = 0; i < data.normals.Length; i++) {
+                    data.normals[i] = convex.normals[i];
+                }
+
+                for (int i = 0; i < data.uvs.Length; i++) {
+                    data.uvs[i] = convex.uvs[i];
+                }
+
+                var groupTriangles = new List<int>();
+                for (int g = 0; g < convex.groups.Count; g++) {
+                    List<int> triangles = convex.groups[g].triangles;
+                    data.groupTriangleRanges[g] = new int2(groupTriangles.Count, triangles.Count);
+                    groupTriangles.AddRange(triangles);
+                }
+
+                data.groupTriangles = new NativeArray<int>(groupTriangles.ToArray(), Allocator.Persistent);
+
+                int triangleCount = convex.triangles.Length / 3;
+                data.neighborRanges = new NativeArray<int2>(triangleCount, Allocator.Persistent);
+                var neighbors = new List<int>();
+                for (int t = 0; t < triangleCount; t++) {
+                    List<int> around = convex.NeighborsOf(t);
+                    data.neighborRanges[t] = new int2(neighbors.Count, around.Count);
+                    neighbors.AddRange(around);
+                }
+
+                data.neighbors = new NativeArray<int>(neighbors.ToArray(), Allocator.Persistent);
+                return data;
+            }
+        }
+
+        protected override string Describe() => shape != null ? $"{shapeMesh.name}, {shape.volume:0.###} m^3, {seedCount} seeds" : name;
+
+        protected override void HashInputs(ref Hash128 hash) {
+            Vector3 scale = WorldScale();
+            TryGetShape(scale, out _);
+            HashMesh(ref hash, meshFilter != null ? meshFilter.sharedMesh : GetComponent<MeshFilter>().sharedMesh);
+            hash.Append(chunksPerCubicMeter);
+            hash.Append(density);
+            hash.Append(interiorUvScale);
+            hash.Append(anchorBottom ? 1 : 0);
+            hash.Append(anchorTop ? 1 : 0);
+            if (anchorBottom || anchorTop) {
+                HashRotation(ref hash, transform.rotation);
+            }
+        }
 
         protected override Material[] ChunkMaterials() {
-            Material surface = meshRenderer.sharedMaterial;
+            Material surface = (meshRenderer != null ? meshRenderer : GetComponent<MeshRenderer>()).sharedMaterial;
             return new[] { surface, interiorMaterial != null ? interiorMaterial : surface };
         }
 

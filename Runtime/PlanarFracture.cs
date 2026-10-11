@@ -17,6 +17,18 @@ namespace VoronoiDestruction {
         [SerializeField] private bool anchorRight;
         [SerializeField] private bool anchorTop;
 
+        protected override void HashInputs(ref Hash128 hash) {
+            hash.Append(chunksPerSquareMeter);
+            hash.Append(anchorBottom ? 1 : 0);
+            hash.Append(anchorLeft ? 1 : 0);
+            hash.Append(anchorRight ? 1 : 0);
+            hash.Append(anchorTop ? 1 : 0);
+            HashPlanarInputs(ref hash);
+        }
+
+        // Each planar shape adds its own settings (its size, thickness, mesh, mass).
+        protected abstract void HashPlanarInputs(ref Hash128 hash);
+
         private FractureLayout layout;
         private readonly List<VoronoiBond> voronoiBonds = new List<VoronoiBond>();
         private int previewKey;

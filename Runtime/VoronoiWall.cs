@@ -14,6 +14,14 @@ namespace VoronoiDestruction {
         [SerializeField] private Material interiorMaterial;
         [SerializeField, Min(0.01f)] private float uvScale = 1f;
 
+        protected override void HashPlanarInputs(ref Hash128 hash) {
+            hash.Append(size.x);
+            hash.Append(size.y);
+            hash.Append(thickness);
+            hash.Append(density);
+            hash.Append(uvScale);
+        }
+
         // Entry point for player-built walls: size comes from gameplay, not from an asset.
         public void Build(Vector2 newSize, float newThickness) {
             size = newSize;

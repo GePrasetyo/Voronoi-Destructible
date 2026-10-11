@@ -4,8 +4,17 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project uses [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.3.0] - 2026-10-11
 ### Added
+- Background fracture, on by default (**Fracture In Background**): `VoronoiSolid` computes its cut and chunk meshes in Burst jobs on worker threads, every chunk collider is cooked on worker threads (`Physics.BakeMesh`), and the chunk objects are made a few per frame within `VoronoiFracture.FrameBudgetMilliseconds`, shared by every fracture under way.
+- `VoronoiFracture.FractureAsync()` returns a `FractureOperation` (`IsDone`, `Cancelled`, `Completed`, `Complete()`, yieldable in a coroutine). `IsFracturing` tells whether one is under way. `Fracture()` does the same work at once.
+- Bakes: `FractureBake` assets hold an object's chunks computed in the editor (Inspector **Bake Chunks**, **Tools > Voronoi Destruction > Bake Selected Fractures**). An object uses its bake while `BakeKey()` still matches its settings, and fractures at runtime otherwise. **Bake In Build** bakes a prefab's fracture before a player build, and **Bake Fractures Marked Bake In Build** does it on demand.
+- Dependencies on Burst, Collections and Mathematics.
+
+### Changed
+- `ChunkCount` stays 0 until a fracture has made all its chunk objects, so nothing hits a half-made fracture.
+- Chunk `MeshCollider`s use the default cooking options explicitly, matching what is cooked ahead.
+
 - `VoronoiFracture.Fractured` event, raised when `Fracture()` (or `Reseed`) has built the chunks, merged mesh and colliders, so code that caches the object's renderers or colliders can refresh them.
 
 ### Fixed

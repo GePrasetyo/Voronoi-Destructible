@@ -17,6 +17,15 @@ namespace VoronoiDestruction {
         [SerializeField, Min(0.01f)] private float massPerSquareMeter = 20f;
         [SerializeField] private Material interiorMaterial;
 
+        protected override void HashPlanarInputs(ref Hash128 hash) {
+            MeshFilter filter = GetComponent<MeshFilter>();
+            HashMesh(ref hash, filter != null ? filter.sharedMesh : null);
+            hash.Append(visualThickness);
+            hash.Append(colliderThickness);
+            hash.Append(doubleSided ? 1 : 0);
+            hash.Append(massPerSquareMeter);
+        }
+
         private Mesh cachedMesh;
         private Vector3 cachedCenter;
         private Vector3 cachedAxisU;
@@ -85,7 +94,8 @@ namespace VoronoiDestruction {
         }
 
         protected override Material[] ChunkMaterials() {
-            Material surface = meshRenderer.sharedMaterial;
+            // Cached in OnEnable; a bake asks in the editor, where OnEnable hasn't run.
+            Material surface = (meshRenderer != null ? meshRenderer : GetComponent<MeshRenderer>()).sharedMaterial;
             return new[] { surface, interiorMaterial != null ? interiorMaterial : surface };
         }
 

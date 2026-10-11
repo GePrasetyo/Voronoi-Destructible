@@ -7,6 +7,7 @@ Voronoi fracture for Unity, computed when the object loads. Walls, flat meshes (
 - The fracture keeps the original material and UVs. Faces made by the fracture use a separate interior material.
 - Attached chunks are drawn as one merged mesh per object, so an intact object costs one draw call per material however many chunks it has.
 - With Gizmos on, a selected object shows its fracture pattern in Edit mode, and the support graph shows in Play mode.
+- The fracture runs in the background: the cut, the chunk meshes and the collider cooking on worker threads (Burst), the chunk objects a few per frame. Or bake it in the editor, and the object does no fracture work at load at all.
 
 ## Install
 
@@ -89,6 +90,29 @@ The cut faces depend on how the model is built. Every connected part of a mesh i
 
 When the object fractures, the source renderers, the other LOD levels, the `LODGroup` and the source's non-trigger colliders are turned off.
 
+## Load cost: background and baked
+
+A fracture costs nothing in the frame it starts. By default (**Fracture In Background** on) `VoronoiSolid` computes its cut and its chunk meshes in Burst jobs on worker threads, every chunk collider is cooked on worker threads, and the chunk objects are then made a few per frame. All fractures under way share one main-thread budget per frame, `VoronoiFracture.FrameBudgetMilliseconds` (2 ms by default), so a level full of breakables loads without a hitch. Raise it while a loading screen is up, when the frame has room.
+
+`FractureAsync()` starts a fracture and returns a `FractureOperation`: yield it in a coroutine, poll `IsDone`, or listen to `Completed`. `Fracture()` does the same work and finishes it at once.
+
+```csharp
+IEnumerator BuildWall(VoronoiWall wall) {
+    FractureOperation operation = wall.FractureAsync();
+    yield return operation;          // chunks are ready here
+}
+```
+
+The other shapes (`VoronoiWall`, `VoronoiPanel`, `VoronoiProp`) compute their chunks on the main thread when they start, then cook their colliders and make their chunk objects in the background the same way.
+
+### Bakes
+
+For objects whose shape is known ahead, the chunks can be computed in the editor and saved: select the object (or open its prefab) and press **Bake Chunks** in its Inspector, or use **Tools > Voronoi Destruction > Bake Selected Fractures**. The bake is one `FractureBake` asset, next to the prefab or scene, holding every chunk's meshes, pivot, mass and anchoring and the bonds between chunks. At load the object uses it instead of computing its cut, and only cooks colliders and makes chunk objects.
+
+A bake is used only while it still matches the object (`VoronoiFracture.BakeKey()`: the shape, its settings, its seed and its world scale). Change any of them and the Inspector says the bake is out of date; the object then fractures at runtime as usual until it is baked again. So a bake can never give the wrong chunks, and objects made at runtime (a wall sized from a room scan) still fracture.
+
+**Bake In Build** on a prefab's fracture makes the player build bake it (if its bake is missing or out of date) before building. Content built separately, such as Addressables, needs its bakes current before that build: run **Tools > Voronoi Destruction > Bake Fractures Marked Bake In Build** first. `VoronoiProp` chunks can hold several colliders each and aren't baked.
+
 ## Breaking things from code
 
 Every chunk has a `FractureChunk` component that links back to its owner and its index. Raycast, then apply damage:
@@ -122,7 +146,11 @@ Other API:
 | Member | Description |
 | --- | --- |
 | `VoronoiWall.Build(Vector2 size, float thickness)` | Sets the wall size and fractures it. Use this for player-built walls. |
-| `VoronoiFracture.Fracture()` | Rebuilds the chunks from the current settings. Play mode only. |
+| `VoronoiFracture.Fracture()` | Rebuilds the chunks from the current settings, now. Play mode only. |
+| `VoronoiFracture.FractureAsync()` | Rebuilds the chunks in the background and returns a `FractureOperation` (`IsDone`, `Completed`, `Complete()`, yieldable). Play mode only. |
+| `VoronoiFracture.IsFracturing` | A background fracture is under way. |
+| `VoronoiFracture.FrameBudgetMilliseconds` | Main-thread time per frame that background fractures share. |
+| `VoronoiFracture.Bake` / `BakeInBuild` / `HasCurrentBake` / `BakeKey()` | The object's bake, whether the build bakes it, and whether the bake still matches its settings. |
 | `VoronoiFracture.Reseed(int seed)` | Changes the seed and rebuilds. |
 | `VoronoiFracture.IsAttached(int index)` | Whether a chunk is still part of the object. |
 | `VoronoiFracture.ChunkCount` | Number of chunks. |
@@ -148,7 +176,7 @@ The sample's materials use the Standard shader. In a URP or HDRP project, rebuil
 - `VoronoiSolid` and `VoronoiProp` read mesh vertices, so imported models need **Read/Write** turned on in their import settings. Unity's built-in primitives are already readable. `VoronoiPanel` also works without Read/Write, but then the texture is stretched over the panel instead of following the source UVs.
 - A non-convex mesh given to `VoronoiSolid` is fractured as its convex shape. Use `VoronoiProp` for those.
 - Every Voronoi cell is convex, so `VoronoiWall`, `VoronoiPanel` and `VoronoiSolid` chunk colliders are convex `MeshCollider`s that match the chunk exactly. `VoronoiProp` chunks get one convex collider per part they hold.
-- The fracture runs on the main thread when the object starts, with the cells cut in parallel. A prop of a few thousand triangles takes about 10-50 ms.
+- Background fracture (`VoronoiSolid`) gives every client the same chunks: the jobs use strict floating point, and ties are broken by index. A pillar of 225 chunks takes about 1-3 ms of main-thread time per frame for a second or two on a desktop; `VoronoiProp` still cuts on the main thread when it starts (about 10-50 ms for a few thousand triangles).
 - Chunks are put on the source object's layer. `VoronoiPanel`, `VoronoiSolid` and `VoronoiProp` turn off the source renderers and colliders after fracturing.
 
 ## Developing the package

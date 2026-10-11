@@ -117,6 +117,9 @@ namespace VoronoiDestruction {
             return shape;
         }
 
+        // Triangles sharing a vertex with `triangle` (a triangle's first index / 3).
+        internal List<int> NeighborsOf(int triangle) => triangleNeighbors[triangle];
+
         public bool Contains(Double3 p, double margin) {
             foreach (PlaneGroup group in groups) {
                 if (Double3.Dot(group.normal, p) - group.offset > -margin) {

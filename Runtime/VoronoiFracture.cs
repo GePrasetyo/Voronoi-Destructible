@@ -1,15 +1,26 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using Unity.Collections;
+using Unity.Jobs;
 using UnityEngine;
 using Debug = UnityEngine.Debug;
 using Random = UnityEngine.Random;
+#if UNITY_6000_2_OR_NEWER
+using MeshId = UnityEngine.EntityId;
+#else
+using MeshId = System.Int32;
+#endif
 
 namespace VoronoiDestruction {
     // Load-time Voronoi fracture, shared by every fracturable shape.
     // Subclasses only generate the chunks (2D cells on a plane, or 3D cells in a volume).
     // During play a hit never creates geometry: it only detaches existing chunks, then a BFS
     // over the support graph finds the chunks that lost their path to an anchor and drops them.
+    //
+    // A fracture runs in the background by default (FractureAsync): shapes that schedule jobs (ScheduleChunks) compute
+    // the cut and the chunk meshes on worker threads, every chunk collider is cooked on worker threads, and the chunk
+    // objects are made a few per frame within FrameBudgetMilliseconds. Fracture() does the same work at once.
     public abstract class VoronoiFracture : MonoBehaviour {
         [Header("Fracture")]
         [Tooltip("0 = regular grid of seeds, 1 = each seed anywhere inside its grid cell.")]
@@ -17,6 +28,15 @@ namespace VoronoiDestruction {
         [Tooltip("Same seed and same size give identical chunks on every client.")]
         [SerializeField] private int seed = 1234;
         [SerializeField] private bool fractureOnStart = true;
+        [Tooltip("Fracture on worker threads, making the chunk objects a few per frame (no hitch). Off: all in the frame it starts.")]
+        [SerializeField] private bool fractureInBackground = true;
+
+        [Header("Bake")]
+        [Tooltip("Chunks computed ahead (in the editor, or by the build). Used while this object's settings still match them; " +
+                 "otherwise the fracture runs at load as usual.")]
+        [SerializeField] private FractureBake bake;
+        [Tooltip("The build bakes this prefab's chunks before building, so it never computes its cut at load.")]
+        [SerializeField] private bool bakeInBuild;
 
         [Header("Chunks")]
         [SerializeField, Min(0.01f)] private float chunkHealth = 1f;
@@ -56,6 +76,19 @@ namespace VoronoiDestruction {
             public Vector3 pivot;
             public float mass;
             public bool anchored;
+            // The meshes belong to a FractureBake asset: chunks use them, never destroy them.
+            public bool shared;
+        }
+
+        // Chunks computed for a FractureBake (editor).
+        internal sealed class BakeResult {
+            public Hash128 key;
+            public Mesh[] renders;
+            public Mesh[] colliders;
+            public Vector3[] pivots;
+            public float[] masses;
+            public bool[] anchored;
+            public Vector2Int[] bonds;
         }
 
         private class Chunk {
@@ -69,6 +102,37 @@ namespace VoronoiDestruction {
             public int mergedPart = -1;
             public readonly List<int> neighbors = new List<int>(8);
         }
+
+        // A fracture computed on worker threads: its jobs, then, once they are done, the chunks they made (main thread).
+        protected abstract class ChunkJob : IDisposable {
+            public JobHandle Handle;
+
+            // Main thread, once Handle is complete: one ChunkBuild per cell (a null render mesh for an empty cell) and the bonds.
+            public abstract void Collect(List<ChunkBuild> output, List<(int a, int b)> bondPairs);
+
+            // Frees the job's native memory; also called when the fracture is abandoned before Collect.
+            public abstract void Dispose();
+        }
+
+        private enum Stage {
+            None,
+            Computing,
+            Cooking,
+            Creating
+        }
+
+        // The cooking a MeshCollider asks for by default: chunk colliders are cooked ahead with the same options, so
+        // assigning them cooks nothing on the main thread.
+        private const MeshColliderCookingOptions CookingOptions = MeshColliderCookingOptions.CookForFasterSimulation |
+                                                                  MeshColliderCookingOptions.EnableMeshCleaning |
+                                                                  MeshColliderCookingOptions.WeldColocatedVertices |
+                                                                  MeshColliderCookingOptions.UseFastMidphase;
+
+        /// <summary>
+        /// Main-thread time (ms) per frame that background fractures share for the work that must happen there: meshes from
+        /// the jobs' data and the chunk objects.
+        /// </summary>
+        public static float FrameBudgetMilliseconds = 2f;
 
         private static readonly List<VoronoiFracture> active = new List<VoronoiFracture>();
 
@@ -87,6 +151,20 @@ namespace VoronoiDestruction {
         private readonly Queue<int> queue = new Queue<int>();
         private readonly List<int> broken = new List<int>();
 
+        private FractureOperation operation;
+        private Stage stage;
+        private ChunkJob chunkJob;
+        private JobHandle cookHandle;
+        private NativeArray<MeshId> cookMeshes;
+        private int created;
+        // The chunks being made: live (in `chunks`) only once all of them are, so nothing hits a half-made fracture.
+        private Chunk[] building = new Chunk[0];
+        private Material[] pendingMaterials;
+        private readonly Stopwatch wallClock = new Stopwatch();
+        private double mainThreadMs;
+        private double collectMs;
+        private double finishMs;
+
         private Material[] chunkMaterials;
         private readonly List<Collider> sourceColliders = new List<Collider>();
         private bool split = true;
@@ -95,6 +173,24 @@ namespace VoronoiDestruction {
 
         public static IReadOnlyList<VoronoiFracture> Active => active;
         public int ChunkCount => chunks.Length;
+
+        /// <summary>Chunks computed ahead; used while <see cref="BakeKey"/> still matches theirs.</summary>
+        public FractureBake Bake {
+            get => bake;
+            set => bake = value;
+        }
+
+        /// <summary>The build bakes this prefab's chunks (see <see cref="FractureBake"/>).</summary>
+        public bool BakeInBuild {
+            get => bakeInBuild;
+            set => bakeInBuild = value;
+        }
+
+        /// <summary>The bake is there and still matches this object's settings.</summary>
+        public bool HasCurrentBake => bake != null && bake.Key == BakeKey();
+
+        /// <summary>A background fracture is under way (see <see cref="FractureAsync"/>).</summary>
+        public bool IsFracturing => operation != null && !operation.IsDone;
 
         /// <summary>True once the chunk colliders are live (always, unless <c>solidUntilBroken</c> keeps the object whole until a first break).</summary>
         public bool IsSplit => split;
@@ -133,6 +229,120 @@ namespace VoronoiDestruction {
         protected virtual void OnFractured() {
         }
 
+        /// <summary>
+        /// Everything that shapes the chunks: the shape, its settings, its world scale, the seed. A bake is used only while
+        /// its key is this one.
+        /// </summary>
+        public Hash128 BakeKey() {
+            var hash = new Hash128();
+            hash.Append(GetType().FullName);
+            hash.Append(seed);
+            hash.Append(jitter);
+            Vector3 scale = transform.lossyScale;
+            hash.Append(Mathf.RoundToInt(scale.x * 1e4f));
+            hash.Append(Mathf.RoundToInt(scale.y * 1e4f));
+            hash.Append(Mathf.RoundToInt(scale.z * 1e4f));
+            hash.Append(UsesNormalMap(ChunkMaterials()) ? 1 : 0);
+            HashInputs(ref hash);
+            return hash;
+        }
+
+        // Shapes add every setting their chunks depend on (a mesh, a size, a density, world-space anchoring).
+        protected virtual void HashInputs(ref Hash128 hash) {
+        }
+
+        // A mesh by what a bake depends on and a player can still read: name, size and layout.
+        protected static void HashMesh(ref Hash128 hash, Mesh mesh) {
+            if (mesh == null) {
+                hash.Append(0);
+                return;
+            }
+
+            hash.Append(mesh.name);
+            hash.Append(mesh.vertexCount);
+            hash.Append(mesh.subMeshCount);
+            Bounds bounds = mesh.bounds;
+            hash.Append(Mathf.RoundToInt(bounds.center.x * 1e4f));
+            hash.Append(Mathf.RoundToInt(bounds.center.y * 1e4f));
+            hash.Append(Mathf.RoundToInt(bounds.center.z * 1e4f));
+            hash.Append(Mathf.RoundToInt(bounds.size.x * 1e4f));
+            hash.Append(Mathf.RoundToInt(bounds.size.y * 1e4f));
+            hash.Append(Mathf.RoundToInt(bounds.size.z * 1e4f));
+        }
+
+        // A world rotation, for shapes whose anchoring depends on what is up.
+        protected static void HashRotation(ref Hash128 hash, Quaternion rotation) {
+            Vector3 up = rotation * Vector3.up;
+            hash.Append(Mathf.RoundToInt(up.x * 1e3f));
+            hash.Append(Mathf.RoundToInt(up.y * 1e3f));
+            hash.Append(Mathf.RoundToInt(up.z * 1e3f));
+        }
+
+        // Destroys a mesh made for a fracture, in Play mode or in the editor (a bake).
+        protected static void Discard(UnityEngine.Object made) {
+            if (made == null) {
+                return;
+            }
+
+            if (Application.isPlaying) {
+                Destroy(made);
+            } else {
+                DestroyImmediate(made);
+            }
+        }
+
+        // Editor: computes the chunks now, the same way a fracture does, for a FractureBake. Null when nothing fractures.
+        internal BakeResult ComputeForBake() {
+            NeedsTangents = UsesNormalMap(ChunkMaterials());
+            var output = new List<ChunkBuild>();
+            var pairs = new List<(int a, int b)>();
+            ChunkJob job = ScheduleChunks();
+            if (job != null) {
+                job.Handle.Complete();
+                job.Collect(output, pairs);
+                job.Dispose();
+            } else if (!GenerateChunks(output, pairs)) {
+                return null;
+            }
+
+            // A bake keeps one collider per chunk: a shape with several hulls per chunk (a model's parts) fractures at runtime.
+            if (output.Count == 0 || output.Exists(build => build.colliders != null)) {
+                foreach (ChunkBuild build in output) {
+                    DestroyBuild(build);
+                }
+
+                return null;
+            }
+
+            var result = new BakeResult {
+                key = BakeKey(),
+                renders = new Mesh[output.Count],
+                colliders = new Mesh[output.Count],
+                pivots = new Vector3[output.Count],
+                masses = new float[output.Count],
+                anchored = new bool[output.Count],
+                bonds = new Vector2Int[pairs.Count]
+            };
+
+            for (int i = 0; i < output.Count; i++) {
+                ChunkBuild build = output[i];
+                result.renders[i] = build.render;
+                result.colliders[i] = build.collider;
+                result.pivots[i] = build.pivot;
+                result.masses[i] = build.mass;
+                result.anchored[i] = build.anchored;
+            }
+
+            for (int i = 0; i < pairs.Count; i++) {
+                result.bonds[i] = new Vector2Int(pairs[i].a, pairs[i].b);
+            }
+
+            return result;
+        }
+
+        // Shapes that can compute their chunks on worker threads schedule the jobs here; null runs GenerateChunks on the main thread.
+        protected virtual ChunkJob ScheduleChunks() => null;
+
         protected virtual float DamageDistance(Vector3 pivot, Vector3 worldPoint) {
             return Vector3.Distance(transform.TransformPoint(pivot), worldPoint);
         }
@@ -149,67 +359,337 @@ namespace VoronoiDestruction {
         protected virtual void OnDisable() => active.Remove(this);
 
         protected virtual void Start() {
-            if (fractureOnStart) {
+            if (!fractureOnStart) {
+                return;
+            }
+
+            if (fractureInBackground) {
+                FractureAsync();
+            } else {
                 Fracture();
             }
         }
+
+        protected virtual void OnDestroy() => Cancel();
 
         public void Reseed(int newSeed) {
             seed = newSeed;
             Fracture();
         }
 
+        // Fractures now, in this frame: the same work as FractureAsync, finished at once.
         [ContextMenu("Fracture")]
         public void Fracture() {
+            FractureOperation started = FractureAsync();
+            started?.Complete();
+        }
+
+        /// <summary>
+        /// Fractures in the background: the cut and the chunk meshes on worker threads (for shapes that schedule jobs), the
+        /// colliders cooked on worker threads, the chunk objects made a few per frame. Fracturing again, or destroying the
+        /// object, cancels a fracture still under way. Null outside Play mode.
+        /// </summary>
+        public FractureOperation FractureAsync() {
             if (!Application.isPlaying) {
                 Debug.LogWarning($"[{GetType().Name}] Fracture runs in Play mode. Select the object in Edit mode to preview the pattern.", this);
-                return;
+                return null;
             }
 
+            Cancel();
             ClearChunks();
-            var timer = Stopwatch.StartNew();
-            Material[] materials = ChunkMaterials();
-            NeedsTangents = UsesNormalMap(materials);
+            operation = new FractureOperation(this);
+            wallClock.Restart();
+            mainThreadMs = 0;
+            collectMs = 0;
+            finishMs = 0;
+            var main = Stopwatch.StartNew();
+            pendingMaterials = ChunkMaterials();
+            NeedsTangents = UsesNormalMap(pendingMaterials);
             builds.Clear();
             bonds.Clear();
-            if (!GenerateChunks(builds, bonds) || builds.Count == 0) {
+            created = 0;
+
+            if (bake != null && bake.Key == BakeKey()) {
+                LoadBake();
+                ScheduleCooking();
+                mainThreadMs += main.Elapsed.TotalMilliseconds;
+                FractureScheduler.Add(this);
+                return operation;
+            }
+
+            if (bake != null) {
+                Debug.LogWarning($"[{GetType().Name}] {name}: bake '{bake.name}' no longer matches this object's settings; fracturing at runtime. Bake it again.", this);
+            }
+
+            chunkJob = ScheduleChunks();
+            if (chunkJob != null) {
+                stage = Stage.Computing;
+            } else if (GenerateChunks(builds, bonds) && builds.Count > 0) {
+                ScheduleCooking();
+            } else {
                 Debug.LogWarning($"[{GetType().Name}] {name}: nothing to fracture.", this);
+                FractureOperation failed = operation;
+                operation = null;
+                failed.Finish(true);
+                return failed;
+            }
+
+            mainThreadMs += main.Elapsed.TotalMilliseconds;
+            FractureScheduler.Add(this);
+            return operation;
+        }
+
+        // Advances the fracture under way; true once it is done (or gone). With `spend` false it only notices finished
+        // cooking, and does no other main-thread work until the next frame.
+        internal bool Step(bool spend, Stopwatch frameClock, double budget) {
+            if (operation == null || operation.IsDone) {
+                return true;
+            }
+
+            var main = Stopwatch.StartNew();
+            try {
+                switch (stage) {
+                    case Stage.Computing:
+                        if (spend && chunkJob.Handle.IsCompleted) {
+                            CollectChunks();
+                        }
+
+                        return operation == null;
+                    case Stage.Cooking:
+                        if (cookHandle.IsCompleted) {
+                            EndCooking();
+                        }
+
+                        return false;
+                    case Stage.Creating:
+                        while (spend && created < builds.Count && frameClock.Elapsed.TotalMilliseconds < budget) {
+                            CreateChunk(created++);
+                        }
+
+                        if (created < builds.Count || !spend) {
+                            return false;
+                        }
+
+                        FinishFracture();
+                        return true;
+                    default:
+                        return true;
+                }
+            } finally {
+                mainThreadMs += main.Elapsed.TotalMilliseconds;
+            }
+        }
+
+        // FractureOperation.Complete: waits for the jobs and makes every remaining chunk now.
+        internal void FinishNow(FractureOperation target) {
+            if (target != operation) {
                 return;
             }
 
-            chunks = new Chunk[builds.Count];
-            visited = new bool[builds.Count];
+            var main = Stopwatch.StartNew();
+            if (stage == Stage.Computing) {
+                CollectChunks();
+                if (operation == null) {
+                    return;
+                }
+            }
 
+            if (stage == Stage.Cooking) {
+                EndCooking();
+            }
+
+            while (created < builds.Count) {
+                CreateChunk(created++);
+            }
+
+            mainThreadMs += main.Elapsed.TotalMilliseconds;
+            FractureScheduler.Remove(this);
+            FinishFracture();
+        }
+
+        private void CollectChunks() {
+            var collect = Stopwatch.StartNew();
+            chunkJob.Handle.Complete();
+            chunkJob.Collect(builds, bonds);
+            collectMs = collect.Elapsed.TotalMilliseconds;
+            chunkJob.Dispose();
+            chunkJob = null;
+            if (builds.Count == 0) {
+                Debug.LogWarning($"[{GetType().Name}] {name}: nothing to fracture.", this);
+                FractureOperation failed = operation;
+                operation = null;
+                stage = Stage.None;
+                failed.Finish(true);
+                return;
+            }
+
+            ScheduleCooking();
+        }
+
+        // The chunks of the bake: its meshes are assets, shared by every object using the bake.
+        private void LoadBake() {
+            for (int i = 0; i < bake.ChunkCount; i++) {
+                Mesh render = bake.RenderMesh(i);
+                builds.Add(new ChunkBuild {
+                    render = render,
+                    collider = render != null ? bake.ColliderMesh(i) : null,
+                    pivot = bake.Pivot(i),
+                    mass = bake.Mass(i),
+                    anchored = bake.Anchored(i),
+                    shared = true
+                });
+            }
+
+            bake.AddBonds(bonds);
+        }
+
+        // Every chunk collider is cooked on worker threads with the options its MeshCollider will ask for.
+        private void ScheduleCooking() {
+            var meshes = new List<MeshId>(builds.Count);
+            foreach (ChunkBuild build in builds) {
+                if (build.render == null) {
+                    continue;
+                }
+
+                if (build.colliders != null) {
+                    foreach (Mesh collider in build.colliders) {
+                        if (collider != null) {
+                            meshes.Add(IdOf(collider));
+                        }
+                    }
+                } else if (build.collider != null) {
+                    meshes.Add(IdOf(build.collider));
+                }
+            }
+
+            cookMeshes = new NativeArray<MeshId>(meshes.ToArray(), Allocator.Persistent);
+            cookHandle = new CookCollidersJob { meshes = cookMeshes }.Schedule(cookMeshes.Length, 1);
+            stage = Stage.Cooking;
+        }
+
+        private static MeshId IdOf(Mesh mesh) {
+#if UNITY_6000_2_OR_NEWER
+            return mesh.GetEntityId();
+#else
+            return mesh.GetInstanceID();
+#endif
+        }
+
+        private void EndCooking() {
+            cookHandle.Complete();
+            if (cookMeshes.IsCreated) {
+                cookMeshes.Dispose();
+            }
+
+            building = new Chunk[builds.Count];
             for (int i = 0; i < builds.Count; i++) {
                 ChunkBuild build = builds[i];
-                var chunk = new Chunk {
+                building[i] = new Chunk {
                     pivot = build.pivot,
                     mass = Mathf.Max(0.01f, build.mass),
                     health = chunkHealth,
                     anchored = build.anchored,
                     attached = build.render != null
                 };
-                chunks[i] = chunk;
-                if (chunk.attached) {
-                    chunk.gameObject = CreateChunkObject(i, build, materials);
-                }
             }
 
+            created = 0;
+            stage = Stage.Creating;
+        }
+
+        private void CreateChunk(int index) {
+            if (building[index].attached) {
+                building[index].gameObject = CreateChunkObject(index, builds[index], pendingMaterials);
+            }
+        }
+
+        private void FinishFracture() {
+            var main = Stopwatch.StartNew();
+            chunks = building;
+            building = new Chunk[0];
+            visited = new bool[chunks.Length];
+            builds.Clear();
             foreach (var (a, b) in bonds) {
                 chunks[a].neighbors.Add(b);
                 chunks[b].neighbors.Add(a);
             }
 
-            chunkMaterials = materials;
+            chunkMaterials = pendingMaterials;
+            pendingMaterials = null;
             BuildMergedMesh();
             ApplyRenderMode();
             OnFractured();
             // After the shape hid its source (colliders included): a solid-until-broken object takes them back.
             ApplyColliderMode();
-            timer.Stop();
-            Debug.Log($"[{GetType().Name}] {name}: {Describe()} -> {chunks.Length} chunks, {bonds.Count} bonds in {timer.Elapsed.TotalMilliseconds:0.00} ms " +
-                      "(Voronoi, meshes and colliders)", this);
+            stage = Stage.None;
+            finishMs = main.Elapsed.TotalMilliseconds;
+            mainThreadMs += finishMs;
+            Debug.Log($"[{GetType().Name}] {name}: {Describe()} -> {chunks.Length} chunks, {bonds.Count} bonds in {wallClock.Elapsed.TotalMilliseconds:0.00} ms, " +
+                      $"{mainThreadMs:0.00} ms of it on the main thread (meshes from jobs {collectMs:0.00}, merge and finish {finishMs:0.00})", this);
+            FractureOperation done = operation;
+            operation = null;
             Fractured?.Invoke();
+            done.Finish(false);
+        }
+
+        // Abandons a fracture under way: its jobs finish and are freed, and meshes not yet given to a chunk are destroyed.
+        private void Cancel() {
+            if (operation == null) {
+                return;
+            }
+
+            if (chunkJob != null) {
+                chunkJob.Handle.Complete();
+                chunkJob.Dispose();
+                chunkJob = null;
+            }
+
+            cookHandle.Complete();
+            if (cookMeshes.IsCreated) {
+                cookMeshes.Dispose();
+            }
+
+            for (int i = created; i < builds.Count; i++) {
+                DestroyBuild(builds[i]);
+            }
+
+            // Chunk objects already made own their meshes (FractureChunk): destroying them frees those.
+            foreach (Chunk chunk in building) {
+                if (chunk.gameObject != null) {
+                    Destroy(chunk.gameObject);
+                }
+            }
+
+            building = new Chunk[0];
+            builds.Clear();
+            stage = Stage.None;
+            FractureScheduler.Remove(this);
+            FractureOperation cancelled = operation;
+            operation = null;
+            cancelled.Finish(true);
+        }
+
+        private static void DestroyBuild(ChunkBuild build) {
+            if (build.shared) {
+                return;
+            }
+
+            DestroyMesh(build.render);
+            DestroyMesh(build.collider);
+            if (build.colliders != null) {
+                foreach (Mesh collider in build.colliders) {
+                    DestroyMesh(collider);
+                }
+            }
+        }
+
+        private static void DestroyMesh(Mesh mesh) => Discard(mesh);
+
+        // A plain job (Physics.BakeMesh is an engine call Burst can't compile): it still runs on the worker threads.
+        private struct CookCollidersJob : IJobParallelFor {
+            [ReadOnly] public NativeArray<MeshId> meshes;
+
+            public void Execute(int index) => Physics.BakeMesh(meshes[index], true, CookingOptions);
         }
 
         public bool IsAttached(int index) => index >= 0 && index < chunks.Length && chunks[index].attached;
@@ -495,14 +975,16 @@ namespace VoronoiDestruction {
             foreach (Mesh colliderMesh in colliderMeshes) {
                 var meshCollider = go.AddComponent<MeshCollider>();
                 meshCollider.convex = true;
+                // The options the collider was cooked with on a worker thread: assigning it cooks nothing here.
+                meshCollider.cookingOptions = CookingOptions;
                 meshCollider.sharedMesh = colliderMesh;
             }
 
             go.AddComponent<MeshFilter>().sharedMesh = build.render;
             MeshRenderer chunkRenderer = go.AddComponent<MeshRenderer>();
             chunkRenderer.sharedMaterials = materials;
-            chunks[index].renderer = chunkRenderer;
-            go.AddComponent<FractureChunk>().Init(this, index, build.render, colliderMeshes);
+            building[index].renderer = chunkRenderer;
+            go.AddComponent<FractureChunk>().Init(this, index, build.render, colliderMeshes, !build.shared);
             return go;
         }
 
