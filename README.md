@@ -92,7 +92,9 @@ When the object fractures, the source renderers, the other LOD levels, the `LODG
 
 ## Load cost: background and baked
 
-A fracture costs nothing in the frame it starts. By default (**Fracture In Background** on) `VoronoiSolid` computes its cut and its chunk meshes in Burst jobs on worker threads, every chunk collider is cooked on worker threads, and the chunk objects are then made a few per frame. All fractures under way share one main-thread budget per frame, `VoronoiFracture.FrameBudgetMilliseconds` (2 ms by default), so a level full of breakables loads without a hitch. Raise it while a loading screen is up, when the frame has room.
+A fracture costs nothing in the frame it starts. By default (**Fracture In Background** on) `VoronoiSolid` computes its cut and its chunk meshes in Burst jobs on worker threads, every chunk collider is cooked on worker threads, and the chunk objects are then made a few per frame. All fractures under way share one main-thread budget per frame, `VoronoiFracture.FrameBudgetMilliseconds` (2 ms by default), so a level full of breakables loads without a hitch. Raise it while a loading screen is up, when the frame has room. The budget is a cap: the steps that can't be split (reading the shape and scheduling its jobs, the chunk meshes from the jobs' data, the finish) run only while their last measured cost still fits, so a frame goes over by at most one such step; one bigger than the whole budget runs alone in its frame.
+
+The chunk objects are made inactive and go live together when the fracture finishes: until then no raycast meets them and they aren't part of the object's rigidbody. Fracturing again or destroying the object cancels a fracture under way without waiting for its jobs; disabling it doesn't cancel it. A fracture that throws is logged and abandoned, and the others go on.
 
 `FractureAsync()` starts a fracture and returns a `FractureOperation`: yield it in a coroutine, poll `IsDone`, or listen to `Completed`. `Fracture()` does the same work and finishes it at once.
 
@@ -149,7 +151,7 @@ Other API:
 | `VoronoiFracture.Fracture()` | Rebuilds the chunks from the current settings, now. Play mode only. |
 | `VoronoiFracture.FractureAsync()` | Rebuilds the chunks in the background and returns a `FractureOperation` (`IsDone`, `Completed`, `Complete()`, yieldable). Play mode only. |
 | `VoronoiFracture.IsFracturing` | A background fracture is under way. |
-| `VoronoiFracture.FrameBudgetMilliseconds` | Main-thread time per frame that background fractures share. |
+| `VoronoiFracture.FrameBudgetMilliseconds` | Main-thread time per frame that background fractures share (a cap: see Load cost). |
 | `VoronoiFracture.Bake` / `BakeInBuild` / `HasCurrentBake` / `BakeKey()` | The object's bake, whether the build bakes it, and whether the bake still matches its settings. |
 | `VoronoiFracture.Reseed(int seed)` | Changes the seed and rebuilds. |
 | `VoronoiFracture.IsAttached(int index)` | Whether a chunk is still part of the object. |

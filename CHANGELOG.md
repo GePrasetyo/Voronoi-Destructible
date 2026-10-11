@@ -4,6 +4,18 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project uses [Semantic Versioning](https://semver.org/).
 
+## [0.3.1] - 2026-10-11
+### Fixed
+- Chunk objects are made inactive and go live together when the fracture finishes. In 0.3.0 only `ChunkCount` waited: chunk colliders already joined the object's rigidbody and met raycasts while the fracture was still being made.
+- The frame budget is a cap, not a gate: a step that can't be split runs only while its last measured cost still fits, so one frame no longer takes several meshes-from-jobs and finish steps at once. Reading the shape and scheduling its jobs is budgeted too: `FractureAsync` only queues the fracture, so twenty breakables starting in one frame no longer set up in that frame.
+- Cancelling a fracture (fracturing again, destroying the object) no longer waits for its jobs on the main thread: their memory, and the meshes not yet given to a chunk, are freed once they finish.
+- One fracture throwing no longer stops every other fracture: it is logged and abandoned.
+- No allocation per fracture per frame for timing.
+
+### Changed
+- `FractureOperation` no longer says disabling the object cancels it (it never did): the fracture goes on while the object is disabled.
+- Chunks going live together moves their activation into the finish step (in the editor, about 1-7 ms for a 225-chunk pillar).
+
 ## [0.3.0] - 2026-10-11
 ### Added
 - Background fracture, on by default (**Fracture In Background**): `VoronoiSolid` computes its cut and chunk meshes in Burst jobs on worker threads, every chunk collider is cooked on worker threads (`Physics.BakeMesh`), and the chunk objects are made a few per frame within `VoronoiFracture.FrameBudgetMilliseconds`, shared by every fracture under way.

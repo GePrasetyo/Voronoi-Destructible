@@ -116,6 +116,7 @@ namespace VoronoiDestruction {
 
         private enum Stage {
             None,
+            Starting,
             Computing,
             Cooking,
             Creating
@@ -129,8 +130,9 @@ namespace VoronoiDestruction {
                                                                   MeshColliderCookingOptions.UseFastMidphase;
 
         /// <summary>
-        /// Main-thread time (ms) per frame that background fractures share for the work that must happen there: meshes from
-        /// the jobs' data and the chunk objects.
+        /// Main-thread time (ms) per frame that background fractures share for the work that must happen there: reading the
+        /// shape, meshes from the jobs' data, the chunk objects and the finish. A step that can't be split runs only when it
+        /// should still fit (by what the last one cost); one bigger than the whole budget runs alone in its frame.
         /// </summary>
         public static float FrameBudgetMilliseconds = 2f;
 
@@ -387,7 +389,7 @@ namespace VoronoiDestruction {
         /// <summary>
         /// Fractures in the background: the cut and the chunk meshes on worker threads (for shapes that schedule jobs), the
         /// colliders cooked on worker threads, the chunk objects made a few per frame. Fracturing again, or destroying the
-        /// object, cancels a fracture still under way. Null outside Play mode.
+        /// object, cancels a fracture still under way; disabling it doesn't. Null outside Play mode.
         /// </summary>
         public FractureOperation FractureAsync() {
             if (!Application.isPlaying) {
@@ -402,19 +404,24 @@ namespace VoronoiDestruction {
             mainThreadMs = 0;
             collectMs = 0;
             finishMs = 0;
-            var main = Stopwatch.StartNew();
-            pendingMaterials = ChunkMaterials();
-            NeedsTangents = UsesNormalMap(pendingMaterials);
             builds.Clear();
             bonds.Clear();
             created = 0;
+            // Reading the shape and scheduling its jobs is main-thread work too: it waits for room in a frame's budget.
+            stage = Stage.Starting;
+            FractureScheduler.Add(this);
+            return operation;
+        }
 
+        // Reads the shape and starts its jobs, or takes the chunks from the bake; a shape without jobs computes its
+        // chunks here, on the main thread.
+        private void Begin() {
+            pendingMaterials = ChunkMaterials();
+            NeedsTangents = UsesNormalMap(pendingMaterials);
             if (bake != null && bake.Key == BakeKey()) {
                 LoadBake();
                 ScheduleCooking();
-                mainThreadMs += main.Elapsed.TotalMilliseconds;
-                FractureScheduler.Add(this);
-                return operation;
+                return;
             }
 
             if (bake != null) {
@@ -427,57 +434,78 @@ namespace VoronoiDestruction {
             } else if (GenerateChunks(builds, bonds) && builds.Count > 0) {
                 ScheduleCooking();
             } else {
-                Debug.LogWarning($"[{GetType().Name}] {name}: nothing to fracture.", this);
-                FractureOperation failed = operation;
-                operation = null;
-                failed.Finish(true);
-                return failed;
+                NothingToFracture();
             }
-
-            mainThreadMs += main.Elapsed.TotalMilliseconds;
-            FractureScheduler.Add(this);
-            return operation;
         }
 
-        // Advances the fracture under way; true once it is done (or gone). With `spend` false it only notices finished
-        // cooking, and does no other main-thread work until the next frame.
-        internal bool Step(bool spend, Stopwatch frameClock, double budget) {
+        private void NothingToFracture() {
+            Debug.LogWarning($"[{GetType().Name}] {name}: nothing to fracture.", this);
+            FractureOperation failed = operation;
+            operation = null;
+            stage = Stage.None;
+            FractureScheduler.Remove(this);
+            failed.Finish(true);
+        }
+
+        // Advances the fracture under way within the frame's shared budget (FractureScheduler); true once it is done or
+        // gone. Steps that can't be split (the start, meshes from the jobs, the finish) run only while they still fit.
+        internal bool Step() {
             if (operation == null || operation.IsDone) {
                 return true;
             }
 
-            var main = Stopwatch.StartNew();
-            try {
-                switch (stage) {
-                    case Stage.Computing:
-                        if (spend && chunkJob.Handle.IsCompleted) {
-                            CollectChunks();
-                        }
+            long start = Stopwatch.GetTimestamp();
+            switch (stage) {
+                case Stage.Starting:
+                    if (FractureScheduler.Fits(FractureScheduler.Work.Start)) {
+                        Begin();
+                        Spent(FractureScheduler.Work.Start, start);
+                    }
 
-                        return operation == null;
-                    case Stage.Cooking:
-                        if (cookHandle.IsCompleted) {
-                            EndCooking();
-                        }
+                    return operation == null;
+                case Stage.Computing:
+                    if (chunkJob.Handle.IsCompleted && FractureScheduler.Fits(FractureScheduler.Work.Collect)) {
+                        CollectChunks();
+                        Spent(FractureScheduler.Work.Collect, start);
+                    }
 
-                        return false;
-                    case Stage.Creating:
-                        while (spend && created < builds.Count && frameClock.Elapsed.TotalMilliseconds < budget) {
+                    return operation == null;
+                case Stage.Cooking:
+                    if (cookHandle.IsCompleted) {
+                        EndCooking();
+                        mainThreadMs += MillisecondsSince(start);
+                    }
+
+                    return false;
+                case Stage.Creating:
+                    if (created < builds.Count) {
+                        while (created < builds.Count && FractureScheduler.HasBudget) {
                             CreateChunk(created++);
                         }
 
-                        if (created < builds.Count || !spend) {
-                            return false;
-                        }
+                        FractureScheduler.Ran();
+                        mainThreadMs += MillisecondsSince(start);
+                        return false;
+                    }
 
-                        FinishFracture();
-                        return true;
-                    default:
-                        return true;
-                }
-            } finally {
-                mainThreadMs += main.Elapsed.TotalMilliseconds;
+                    if (!FractureScheduler.Fits(FractureScheduler.Work.Finish)) {
+                        return false;
+                    }
+
+                    // FinishFracture counts its own time (its log reports the total).
+                    FinishFracture();
+                    FractureScheduler.Ran(FractureScheduler.Work.Finish, MillisecondsSince(start));
+                    // A Completed listener may have fractured it again: that one is still under way.
+                    return operation == null;
+                default:
+                    return true;
             }
+        }
+
+        private void Spent(FractureScheduler.Work work, long start) {
+            double milliseconds = MillisecondsSince(start);
+            mainThreadMs += milliseconds;
+            FractureScheduler.Ran(work, milliseconds);
         }
 
         // FractureOperation.Complete: waits for the jobs and makes every remaining chunk now.
@@ -486,12 +514,17 @@ namespace VoronoiDestruction {
                 return;
             }
 
-            var main = Stopwatch.StartNew();
+            long start = Stopwatch.GetTimestamp();
+            if (stage == Stage.Starting) {
+                Begin();
+            }
+
             if (stage == Stage.Computing) {
                 CollectChunks();
-                if (operation == null) {
-                    return;
-                }
+            }
+
+            if (operation == null) {
+                return;
             }
 
             if (stage == Stage.Cooking) {
@@ -502,24 +535,27 @@ namespace VoronoiDestruction {
                 CreateChunk(created++);
             }
 
-            mainThreadMs += main.Elapsed.TotalMilliseconds;
+            mainThreadMs += MillisecondsSince(start);
             FractureScheduler.Remove(this);
             FinishFracture();
         }
 
+        // Called by the scheduler when a step threw: the fracture is abandoned so the others go on.
+        internal void Abandon() => Cancel();
+
+        private static double MillisecondsSince(long timestamp) {
+            return (Stopwatch.GetTimestamp() - timestamp) * 1000.0 / Stopwatch.Frequency;
+        }
+
         private void CollectChunks() {
-            var collect = Stopwatch.StartNew();
+            long start = Stopwatch.GetTimestamp();
             chunkJob.Handle.Complete();
             chunkJob.Collect(builds, bonds);
-            collectMs = collect.Elapsed.TotalMilliseconds;
+            collectMs = MillisecondsSince(start);
             chunkJob.Dispose();
             chunkJob = null;
             if (builds.Count == 0) {
-                Debug.LogWarning($"[{GetType().Name}] {name}: nothing to fracture.", this);
-                FractureOperation failed = operation;
-                operation = null;
-                stage = Stage.None;
-                failed.Finish(true);
+                NothingToFracture();
                 return;
             }
 
@@ -604,7 +640,7 @@ namespace VoronoiDestruction {
         }
 
         private void FinishFracture() {
-            var main = Stopwatch.StartNew();
+            long start = Stopwatch.GetTimestamp();
             chunks = building;
             building = new Chunk[0];
             visited = new bool[chunks.Length];
@@ -621,8 +657,16 @@ namespace VoronoiDestruction {
             OnFractured();
             // After the shape hid its source (colliders included): a solid-until-broken object takes them back.
             ApplyColliderMode();
+            // Made inactive, the chunks go live together: until now no raycast met them and they weren't part of the
+            // object's rigidbody.
+            foreach (Chunk chunk in chunks) {
+                if (chunk.gameObject != null) {
+                    chunk.gameObject.SetActive(true);
+                }
+            }
+
             stage = Stage.None;
-            finishMs = main.Elapsed.TotalMilliseconds;
+            finishMs = MillisecondsSince(start);
             mainThreadMs += finishMs;
             Debug.Log($"[{GetType().Name}] {name}: {Describe()} -> {chunks.Length} chunks, {bonds.Count} bonds in {wallClock.Elapsed.TotalMilliseconds:0.00} ms, " +
                       $"{mainThreadMs:0.00} ms of it on the main thread (meshes from jobs {collectMs:0.00}, merge and finish {finishMs:0.00})", this);
@@ -632,26 +676,34 @@ namespace VoronoiDestruction {
             done.Finish(false);
         }
 
-        // Abandons a fracture under way: its jobs finish and are freed, and meshes not yet given to a chunk are destroyed.
+        // Abandons a fracture under way without waiting for its jobs: the scheduler frees their memory, and the meshes not
+        // yet given to a chunk (which the cooking may still be reading), once they finish.
         private void Cancel() {
             if (operation == null) {
                 return;
             }
 
-            if (chunkJob != null) {
-                chunkJob.Handle.Complete();
-                chunkJob.Dispose();
-                chunkJob = null;
-            }
-
-            cookHandle.Complete();
-            if (cookMeshes.IsCreated) {
-                cookMeshes.Dispose();
-            }
-
+            ChunkJob job = chunkJob;
+            NativeArray<MeshId> cooking = cookMeshes;
+            var unused = new List<ChunkBuild>();
             for (int i = created; i < builds.Count; i++) {
-                DestroyBuild(builds[i]);
+                unused.Add(builds[i]);
             }
+
+            FractureScheduler.FreeWhenDone(job != null ? job.Handle : cookHandle, () => {
+                job?.Dispose();
+                if (cooking.IsCreated) {
+                    cooking.Dispose();
+                }
+
+                foreach (ChunkBuild build in unused) {
+                    DestroyBuild(build);
+                }
+            });
+
+            chunkJob = null;
+            cookMeshes = default;
+            cookHandle = default;
 
             // Chunk objects already made own their meshes (FractureChunk): destroying them frees those.
             foreach (Chunk chunk in building) {
@@ -966,6 +1018,8 @@ namespace VoronoiDestruction {
         // without picking up shear.
         private GameObject CreateChunkObject(int index, ChunkBuild build, Material[] materials) {
             var go = new GameObject($"Chunk_{index}");
+            // Inactive until the whole fracture is made (FinishFracture).
+            go.SetActive(false);
             go.layer = gameObject.layer;
             go.transform.SetParent(transform, false);
             go.transform.localPosition = build.pivot;
