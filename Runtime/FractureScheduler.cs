@@ -24,8 +24,8 @@ namespace VoronoiDestruction {
         private static readonly List<VoronoiFracture> running = new List<VoronoiFracture>();
         private static readonly List<(JobHandle handle, Action free)> leftovers = new List<(JobHandle handle, Action free)>();
         private static readonly Stopwatch clock = new Stopwatch();
-        // What each kind of step cost the last time it ran: the guess for whether the next one still fits.
-        private static readonly double[] lastCost = new double[3];
+        // What each kind of step cost per chunk the last time it ran (per fracture for the start): the estimate for the next.
+        private static readonly double[] costPerChunk = new double[3];
         private static bool workedThisFrame;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
@@ -33,20 +33,22 @@ namespace VoronoiDestruction {
             instance = null;
             running.Clear();
             leftovers.Clear();
-            Array.Clear(lastCost, 0, lastCost.Length);
+            Array.Clear(costPerChunk, 0, costPerChunk.Length);
         }
 
-        // Room left this frame for a small piece of work (one chunk object).
-        public static bool HasBudget => clock.Elapsed.TotalMilliseconds < VoronoiFracture.FrameBudgetMilliseconds;
+        // Room left this frame for a small piece of work (one chunk object). The frame's first piece always may run, so a
+        // budget of 0 still makes progress.
+        public static bool HasBudget => !workedThisFrame || clock.Elapsed.TotalMilliseconds < VoronoiFracture.FrameBudgetMilliseconds;
 
-        // A step that can't be split runs if its last cost still fits what is left of the budget. The frame's first piece
-        // of work always may, so a step longer than the whole budget still gets done, alone in its frame.
-        public static bool Fits(Work work) {
-            return !workedThisFrame || clock.Elapsed.TotalMilliseconds + lastCost[(int)work] <= VoronoiFracture.FrameBudgetMilliseconds;
+        // A step that can't be split runs if its estimate (cost per chunk last time, times this fracture's chunks) still
+        // fits what is left of the budget. The frame's first piece of work always may, so a step longer than the whole
+        // budget still gets done, alone in its frame.
+        public static bool Fits(Work work, int chunks) {
+            return !workedThisFrame || clock.Elapsed.TotalMilliseconds + costPerChunk[(int)work] * Math.Max(1, chunks) <= VoronoiFracture.FrameBudgetMilliseconds;
         }
 
-        public static void Ran(Work work, double milliseconds) {
-            lastCost[(int)work] = milliseconds;
+        public static void Ran(Work work, double milliseconds, int chunks) {
+            costPerChunk[(int)work] = milliseconds / Math.Max(1, chunks);
             workedThisFrame = true;
         }
 
@@ -58,8 +60,9 @@ namespace VoronoiDestruction {
             }
 
             if (instance == null) {
-                // Lives as long as there may be fractures to run, whatever loads and unloads: one for the whole run.
-                var go = new GameObject("[Voronoi Fracture Scheduler]") { hideFlags = HideFlags.HideAndDontSave };
+                // Lives as long as there may be fractures to run, whatever loads and unloads: one for the whole run. Not
+                // DontSave: leaving Play mode destroys it, and with it what it still holds.
+                var go = new GameObject("[Voronoi Fracture Scheduler]") { hideFlags = HideFlags.HideInHierarchy };
                 DontDestroyOnLoad(go);
                 instance = go.AddComponent<FractureScheduler>();
             }
@@ -96,7 +99,12 @@ namespace VoronoiDestruction {
                 } catch (Exception exception) {
                     // One failing fracture must not hold up the others: it is abandoned, the rest go on.
                     Debug.LogException(exception, fracture);
-                    fracture.Abandon();
+                    try {
+                        fracture.Abandon();
+                    } catch (Exception cleanup) {
+                        Debug.LogException(cleanup, fracture);
+                    }
+
                     done = true;
                 }
 
@@ -112,6 +120,7 @@ namespace VoronoiDestruction {
         private void OnDestroy() {
             if (instance == this) {
                 FreeLeftovers(true);
+                instance = null;
             }
         }
 
@@ -123,8 +132,12 @@ namespace VoronoiDestruction {
                 }
 
                 leftovers.RemoveAt(i);
-                handle.Complete();
-                free();
+                try {
+                    handle.Complete();
+                    free();
+                } catch (Exception exception) {
+                    Debug.LogException(exception);
+                }
             }
         }
     }

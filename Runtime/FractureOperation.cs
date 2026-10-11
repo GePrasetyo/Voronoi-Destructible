@@ -17,7 +17,10 @@ namespace VoronoiDestruction {
 
         public VoronoiFracture Fracture { get; }
 
-        /// <summary>The chunks are all made (or the fracture was cancelled: the object was destroyed or fractured again).</summary>
+        /// <summary>
+        /// The fracture is over: its chunks are all made, or it ended without them (<see cref="Cancelled"/>: the object was
+        /// destroyed or fractured again, it had nothing to fracture, or a step failed).
+        /// </summary>
         public bool IsDone { get; private set; }
 
         /// <summary>Done without its chunks: the object was destroyed or fractured again first, it had nothing to fracture, or a step failed.</summary>

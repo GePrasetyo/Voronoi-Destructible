@@ -4,6 +4,14 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project uses [Semantic Versioning](https://semver.org/).
 
+## [0.3.2] - 2026-10-11
+### Fixed
+- Cancelling a fracture while its chunk objects were being made leaked every chunk mesh made so far: those objects never went live, so their `FractureChunk` never freed anything. Cancel now frees every chunk mesh of the fracture itself.
+- The scheduler object was `HideAndDontSave`, so it outlived Play mode in the editor and never freed the jobs left to it. It is now only hidden, and leaving Play mode destroys it and frees them.
+- The budget estimate is per fracture: what such a step cost per chunk, times this fracture's chunks. One global "last cost" let a big fracture's step (a pillar's finish) run mid-frame after a small one's.
+- A step that throws can't leave a fracture half switched: the chunks go live and the operation ends whatever fails while finishing; cancelling clears its state and leaves the scheduler before it frees anything; a chunk counts as made only once it is; a mesh-data array is given up before it is applied, so a failed apply can't free it twice; a throwing cleanup no longer stops the scheduler.
+- A budget of 0 or less no longer stops chunk creation: the frame's first piece of work always runs.
+
 ## [0.3.1] - 2026-10-11
 ### Fixed
 - Chunk objects are made inactive and go live together when the fracture finishes. In 0.3.0 only `ChunkCount` waited: chunk colliders already joined the object's rigidbody and met raycasts while the fracture was still being made.

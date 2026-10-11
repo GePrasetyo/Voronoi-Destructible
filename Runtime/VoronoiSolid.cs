@@ -125,7 +125,8 @@ namespace VoronoiDestruction {
             private NativeArray<UnityEngine.Rendering.VertexAttributeDescriptor> positionLayout;
             private Mesh.MeshDataArray renderData;
             private Mesh.MeshDataArray colliderData;
-            private bool meshDataOwned;
+            private bool renderDataOwned;
+            private bool colliderDataOwned;
 
             public SolidJob(ConvexShape convex, List<Double3> seedList, Vector3 scale, float interiorUvScale, bool tangents, float density,
                             Matrix4x4 localToWorld, bool anchorBottom, bool anchorTop, float objectBottom, float objectTop, float tolerance) {
@@ -150,7 +151,9 @@ namespace VoronoiDestruction {
                 positionLayout = SolidChunkMeshJob.Layout(false, false, Allocator.Persistent);
                 renderData = Mesh.AllocateWritableMeshData(count);
                 colliderData = Mesh.AllocateWritableMeshData(count);
-                meshDataOwned = true;
+                renderDataOwned = true;
+                colliderDataOwned = true;
+                CellCount = count;
 
                 Double3 padding = (convex.max - convex.min) * 0.01 + new Double3(1e-4, 1e-4, 1e-4);
                 Double3 boxMin = convex.min - padding, boxMax = convex.max + padding;
@@ -194,9 +197,11 @@ namespace VoronoiDestruction {
 
                 const UnityEngine.Rendering.MeshUpdateFlags flags = UnityEngine.Rendering.MeshUpdateFlags.DontRecalculateBounds |
                                                                     UnityEngine.Rendering.MeshUpdateFlags.DontValidateIndices;
+                // Each array is given up before it is applied: one that fails is leaked rather than freed twice.
+                renderDataOwned = false;
                 Mesh.ApplyAndDisposeWritableMeshData(renderData, renders, flags);
+                colliderDataOwned = false;
                 Mesh.ApplyAndDisposeWritableMeshData(colliderData, colliders, flags);
-                meshDataOwned = false;
 
                 for (int i = 0; i < count; i++) {
                     SolidChunkInfo info = chunkInfos[i];
@@ -231,10 +236,14 @@ namespace VoronoiDestruction {
             }
 
             public override void Dispose() {
-                if (meshDataOwned) {
+                if (renderDataOwned) {
                     renderData.Dispose();
+                    renderDataOwned = false;
+                }
+
+                if (colliderDataOwned) {
                     colliderData.Dispose();
-                    meshDataOwned = false;
+                    colliderDataOwned = false;
                 }
 
                 seeds.Dispose();
