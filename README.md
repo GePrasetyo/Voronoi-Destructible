@@ -154,6 +154,8 @@ Other API:
 | `VoronoiFracture.FrameBudgetMilliseconds` | Main-thread time per frame that background fractures share (a cap: see Load cost). |
 | `VoronoiFracture.Bake` / `BakeInBuild` / `HasCurrentBake` / `BakeKey()` | The object's bake, whether the build bakes it, and whether the bake still matches its settings. |
 | `VoronoiFracture.Reseed(int seed)` | Changes the seed and rebuilds. |
+| `VoronoiFracture.Restore()` | Makes the object whole again, as if it had never broken: the pieces that broke off and are still around go, its own mesh and colliders stand in (whole and solid) until the chunks are made again as its first fracture made them (same seed and bake, so every peer restoring it gets the same chunks), in the background or at once as the fracture is set to. Returns the `FractureOperation`. Play mode only. |
+| `VoronoiFracture.HasBroken` | A chunk has broken off since the last fracture. |
 | `VoronoiFracture.IsAttached(int index)` | Whether a chunk is still part of the object. |
 | `VoronoiFracture.ChunkCount` | Number of chunks. |
 | `VoronoiFracture.UseMergedMesh` | Draw attached chunks as one merged mesh, or one renderer each. Can be changed at runtime. |

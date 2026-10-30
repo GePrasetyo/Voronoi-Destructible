@@ -172,6 +172,9 @@ namespace VoronoiDestruction {
 
         private Material[] chunkMaterials;
         private readonly List<Collider> sourceColliders = new List<Collider>();
+        // What broke off since the last fracture and may still be around: loose chunks and fallen islands.
+        private readonly List<GameObject> brokenPieces = new List<GameObject>();
+        private bool broke;
         private bool split = true;
         private MergedChunkMesh merged;
         private MeshRenderer mergedRenderer;
@@ -199,6 +202,9 @@ namespace VoronoiDestruction {
 
         /// <summary>True once the chunk colliders are live (always, unless <c>solidUntilBroken</c> keeps the object whole until a first break).</summary>
         public bool IsSplit => split;
+
+        /// <summary>A chunk has broken off since the last fracture: <see cref="Restore"/> makes the object whole again.</summary>
+        public bool HasBroken => broke;
 
         /// <summary>Raised when the chunk colliders take over from the object's own (colliders changed: recompute anything cached from them).</summary>
         public event Action Split;
@@ -233,6 +239,10 @@ namespace VoronoiDestruction {
 
         protected virtual void OnFractured() {
         }
+
+        // The object is about to be made again (Restore): what OnFractured hid shows again, so it stands whole, and solid,
+        // until its new chunks take over, as it did before its first fracture.
+        protected virtual void OnRestoring() => ShowSourceMesh();
 
         /// <summary>
         /// Everything that shapes the chunks: the shape, its settings, its world scale, the seed. A bake is used only while
@@ -387,6 +397,27 @@ namespace VoronoiDestruction {
         public void Fracture() {
             FractureOperation started = FractureAsync();
             started?.Complete();
+        }
+
+        /// <summary>
+        /// Makes the object whole again, as if it had never broken: the pieces that broke off and are still around go, its own
+        /// mesh and colliders stand in, whole and solid, and its chunks are made again the way its first fracture made them
+        /// (the same seed and bake, so every peer restoring the same object gets the same chunks), in the background or at
+        /// once as that fracture was set to, taking over when done. Null outside Play mode.
+        /// </summary>
+        public FractureOperation Restore() {
+            if (!Application.isPlaying) {
+                return null;
+            }
+
+            RemoveBrokenPieces();
+            OnRestoring();
+            FractureOperation started = FractureAsync();
+            if (!fractureInBackground) {
+                started?.Complete();
+            }
+
+            return started;
         }
 
         /// <summary>
@@ -784,6 +815,7 @@ namespace VoronoiDestruction {
             }
 
             SplitColliders();
+            broke = true;
             foreach (int i in broken) {
                 chunks[i].attached = false;
                 SpawnDebris(chunks[i], worldPoint, direction, impulse);
@@ -810,6 +842,17 @@ namespace VoronoiDestruction {
 
             foreach (Collider sourceCollider in GetComponents<Collider>()) {
                 sourceCollider.enabled = false;
+            }
+        }
+
+        // The object's own mesh and colliders show again (a restore, until the new chunks replace them).
+        protected void ShowSourceMesh() {
+            if (TryGetComponent(out MeshRenderer sourceRenderer)) {
+                sourceRenderer.enabled = true;
+            }
+
+            foreach (Collider sourceCollider in GetComponents<Collider>()) {
+                sourceCollider.enabled = true;
             }
         }
 
@@ -873,6 +916,7 @@ namespace VoronoiDestruction {
             body.AddTorque(Random.insideUnitSphere * impulse, ForceMode.VelocityChange);
             Destroy(chunk.gameObject, debrisLifetime);
             TrackDebris(chunk.gameObject);
+            brokenPieces.Add(chunk.gameObject);
         }
 
         /// <summary>A breaking chunk moves to the debris layer and, if asked, keeps only its largest collider.</summary>
@@ -977,6 +1021,8 @@ namespace VoronoiDestruction {
 
         private void SpawnIsland(List<int> island) {
             var root = new GameObject($"{name}_Island");
+            broke = true;
+            brokenPieces.Add(root);
             Vector3 center = Vector3.zero;
             float mass = 0f;
             foreach (int i in island) {
@@ -1101,6 +1147,17 @@ namespace VoronoiDestruction {
             }
         }
 
+        // The pieces that broke off go now (their meshes with them), instead of when their lifetime ends.
+        private void RemoveBrokenPieces() {
+            foreach (GameObject piece in brokenPieces) {
+                if (piece != null) {
+                    Destroy(piece);
+                }
+            }
+
+            brokenPieces.Clear();
+        }
+
         private void ClearChunks() {
             foreach (Chunk chunk in chunks) {
                 if (chunk.attached && chunk.gameObject != null) {
@@ -1116,6 +1173,7 @@ namespace VoronoiDestruction {
             mergedRenderer = null;
             sourceColliders.Clear();
             split = true;
+            broke = false;
             chunks = new Chunk[0];
             visited = new bool[0];
             bonds.Clear();

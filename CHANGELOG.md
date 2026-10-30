@@ -4,6 +4,11 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project uses [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-10-30
+### Added
+- `Restore()` makes a broken object whole again, as if it had never broken: the pieces that broke off and are still around (loose chunks and fallen islands) go, the object's own mesh and colliders show again so it stands whole and solid, and the chunks are made again as the first fracture made them, in the background or at once as the object's fracture is set to, taking over when done. Every peer restoring the same object gets the same chunks.
+- `HasBroken`: a chunk has broken off since the last fracture.
+
 ## [0.3.2] - 2026-10-11
 ### Fixed
 - Cancelling a fracture while its chunk objects were being made leaked every chunk mesh made so far: those objects never went live, so their `FractureChunk` never freed anything. Cancel now frees every chunk mesh of the fracture itself.

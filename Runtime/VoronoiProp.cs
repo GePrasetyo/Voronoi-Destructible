@@ -136,20 +136,25 @@ namespace VoronoiDestruction {
             return materials.ToArray();
         }
 
-        protected override void OnFractured() {
+        protected override void OnRestoring() => SetSourceShown(true);
+
+        protected override void OnFractured() => SetSourceShown(false);
+
+        // The model as built (its LODs, renderers and colliders), shown whole, or hidden while its chunks stand in for it.
+        private void SetSourceShown(bool shown) {
             if (lodGroup != null) {
-                lodGroup.enabled = false;
+                lodGroup.enabled = shown;
             }
 
             foreach (Renderer sourceRenderer in hiddenRenderers) {
                 if (sourceRenderer != null) {
-                    sourceRenderer.enabled = false;
+                    sourceRenderer.enabled = shown;
                 }
             }
 
             foreach (Collider sourceCollider in hiddenColliders) {
                 if (sourceCollider != null) {
-                    sourceCollider.enabled = false;
+                    sourceCollider.enabled = shown;
                 }
             }
         }
