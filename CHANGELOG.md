@@ -4,6 +4,10 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project uses [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] - 2026-11-10
+### Added
+- **Loose Surface Material** (`VoronoiFracture`, Rendering): a chunk's original surface turns into it once the chunk breaks off (a loose chunk, or an island that falls), while the faces made by the fracture keep the interior material and the attached chunks keep the object's look. For an object drawn as something it can't be in pieces, such as a see-through stand-in for a real wall. Empty keeps today's behaviour. A loose material with a normal map gives the chunk meshes tangents, like the object's own materials.
+
 ## [0.5.0] - 2026-11-09
 ### Added
 - `VoronoiFracture.PieceLeaving` (static): raised as a broken piece leaves, right before it is destroyed, whichever way it goes: its debris or island lifetime ran out, `MaxLiveDebris` pushed it out, or `Restore()` cleared it. The `LeavingPiece` gives the renderers drawing it (`GetRenderers`) and lets the handler keep a renderer's mesh alive past the piece (`TakeMesh`), so the piece can be drawn on as it goes (a dissolve). Not raised when a scene unloads with its pieces in it.

@@ -71,6 +71,8 @@ Anchored chunks hold the rest up. A chunk falls once it has no path through inta
 
 `VoronoiProp` chunks have one submesh per distinct material of the model, in renderer order, then the interior submesh last. With no interior material, the model's first material is used for it.
 
+**Loose Surface Material** (Rendering, every shape): what a chunk's original surface becomes once it breaks off, as a loose chunk or in an island that falls. The faces made by the fracture keep the interior material, and the chunks still attached keep the object's own look. Use it when the standing object is drawn as something it can't be in pieces: a see-through stand-in for a real wall (mixed reality), a cut-out, a decal sheet. Empty: a loose piece keeps the object's surface. `Restore()` makes the chunks again with the object's own materials.
+
 ### Imported models
 
 `VoronoiProp` lays seeds on a grid of **Chunk Size** meters and keeps only those near the model, so empty space (a window, the air around a cactus) gets no chunks. Each cell then cuts the model's triangles, so the intact object looks exactly like the source.

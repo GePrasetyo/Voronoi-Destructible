@@ -62,6 +62,10 @@ namespace VoronoiDestruction {
         [Tooltip("Draw all attached chunks as one merged mesh (2 draw calls for the whole object) instead of one renderer per chunk. " +
                  "A chunk only gets its own renderer once it breaks off.")]
         [SerializeField] private bool mergeAttachedChunks = true;
+        [Tooltip("What a chunk's original surface becomes once it breaks off (a loose chunk, or an island that falls), so an object " +
+                 "drawn as something else while it stands (see-through, a stand-in for a real wall) shows solid stuff in its pieces. " +
+                 "The faces the fracture made keep the interior material. Empty: a loose piece keeps the object's surface.")]
+        [SerializeField] private Material looseSurfaceMaterial;
 
         [Header("Debug")]
         [SerializeField] private bool drawSupportGraph = true;
@@ -179,6 +183,8 @@ namespace VoronoiDestruction {
         private double finishMs;
 
         private Material[] chunkMaterials;
+        // What a chunk draws with once it breaks off: chunkMaterials with the loose surface in every surface slot.
+        private Material[] looseMaterials;
         private readonly List<Collider> sourceColliders = new List<Collider>();
         // What broke off since the last fracture and may still be around: loose chunks and fallen islands.
         private readonly List<GameObject> brokenPieces = new List<GameObject>();
@@ -265,7 +271,7 @@ namespace VoronoiDestruction {
             hash.Append(Mathf.RoundToInt(scale.x * 1e4f));
             hash.Append(Mathf.RoundToInt(scale.y * 1e4f));
             hash.Append(Mathf.RoundToInt(scale.z * 1e4f));
-            hash.Append(UsesNormalMap(ChunkMaterials()) ? 1 : 0);
+            hash.Append(ChunksNeedTangents(ChunkMaterials()) ? 1 : 0);
             HashInputs(ref hash);
             return hash;
         }
@@ -316,7 +322,7 @@ namespace VoronoiDestruction {
 
         // Editor: computes the chunks now, the same way a fracture does, for a FractureBake. Null when nothing fractures.
         internal BakeResult ComputeForBake() {
-            NeedsTangents = UsesNormalMap(ChunkMaterials());
+            NeedsTangents = ChunksNeedTangents(ChunkMaterials());
             var output = new List<ChunkBuild>();
             var pairs = new List<(int a, int b)>();
             ChunkJob job = ScheduleChunks();
@@ -459,7 +465,7 @@ namespace VoronoiDestruction {
         // chunks here, on the main thread.
         private void Begin() {
             pendingMaterials = ChunkMaterials();
-            NeedsTangents = UsesNormalMap(pendingMaterials);
+            NeedsTangents = ChunksNeedTangents(pendingMaterials);
             if (bake != null && bake.Key == BakeKey()) {
                 LoadBake();
                 ScheduleCooking();
@@ -702,6 +708,7 @@ namespace VoronoiDestruction {
                 }
 
                 chunkMaterials = pendingMaterials;
+                looseMaterials = LooseMaterials(chunkMaterials);
                 pendingMaterials = null;
                 BuildMergedMesh();
                 ApplyRenderMode();
@@ -832,14 +839,38 @@ namespace VoronoiDestruction {
             DropUnsupportedChunks();
         }
 
-        private static bool UsesNormalMap(Material[] materials) {
+        // Chunk meshes carry tangents when any material they are drawn with, attached or loose, has a normal map.
+        private bool ChunksNeedTangents(Material[] materials) {
+            if (UsesNormalMap(looseSurfaceMaterial)) {
+                return true;
+            }
+
             foreach (Material material in materials) {
-                if (material != null && material.HasProperty("_BumpMap") && material.GetTexture("_BumpMap") != null) {
+                if (UsesNormalMap(material)) {
                     return true;
                 }
             }
 
             return false;
+        }
+
+        private static bool UsesNormalMap(Material material) {
+            return material != null && material.HasProperty("_BumpMap") && material.GetTexture("_BumpMap") != null;
+        }
+
+        // The interior is the last slot (every shape's submesh order); every slot before it is the object's surface.
+        private Material[] LooseMaterials(Material[] attached) {
+            if (looseSurfaceMaterial == null || attached == null || attached.Length < 2) {
+                return attached;
+            }
+
+            var loose = new Material[attached.Length];
+            for (int i = 0; i < attached.Length - 1; i++) {
+                loose[i] = looseSurfaceMaterial;
+            }
+
+            loose[attached.Length - 1] = attached[attached.Length - 1];
+            return loose;
         }
 
         // The chunks replace the source mesh, so hide it and its colliders.
@@ -908,8 +939,9 @@ namespace VoronoiDestruction {
         }
 
         private void SpawnDebris(Chunk chunk, Vector3 hitPoint, Vector3 direction, float impulse) {
-            // The piece leaves the merged mesh (a hole appears there) and draws itself from now on.
+            // The piece leaves the merged mesh (a hole appears there) and draws itself from now on, as loose stuff.
             HideFromMergedMesh(chunk);
+            chunk.renderer.sharedMaterials = looseMaterials;
             chunk.renderer.enabled = true;
 
             Transform piece = chunk.gameObject.transform;
@@ -1055,10 +1087,11 @@ namespace VoronoiDestruction {
 
                 var islandMesh = new MergedChunkMesh(parts, matrices, $"{name}_IslandMerged");
                 root.AddComponent<MeshFilter>().sharedMesh = islandMesh.Mesh;
-                root.AddComponent<MeshRenderer>().sharedMaterials = chunkMaterials;
+                root.AddComponent<MeshRenderer>().sharedMaterials = looseMaterials;
                 root.AddComponent<OwnedMesh>().mesh = islandMesh.Mesh;
             } else {
                 foreach (int i in island) {
+                    chunks[i].renderer.sharedMaterials = looseMaterials;
                     chunks[i].renderer.enabled = true;
                 }
             }
