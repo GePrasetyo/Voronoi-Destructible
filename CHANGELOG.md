@@ -4,6 +4,13 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project uses [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-11-09
+### Added
+- `VoronoiFracture.PieceLeaving` (static): raised as a broken piece leaves, right before it is destroyed, whichever way it goes: its debris or island lifetime ran out, `MaxLiveDebris` pushed it out, or `Restore()` cleared it. The `LeavingPiece` gives the renderers drawing it (`GetRenderers`) and lets the handler keep a renderer's mesh alive past the piece (`TakeMesh`), so the piece can be drawn on as it goes (a dissolve). Not raised when a scene unloads with its pieces in it.
+
+### Changed
+- Broken pieces' lifetimes are kept by the package (one clock for every fracture, checked once per frame) instead of `Destroy(piece, lifetime)`, so every way a piece leaves goes through `PieceLeaving`. A piece still lives its lifetime when the object it broke from is destroyed.
+
 ## [0.4.0] - 2026-10-30
 ### Added
 - `Restore()` makes a broken object whole again, as if it had never broken: the pieces that broke off and are still around (loose chunks and fallen islands) go, the object's own mesh and colliders show again so it stands whole and solid, and the chunks are made again as the first fracture made them, in the background or at once as the object's fracture is set to, taking over when done. Every peer restoring the same object gets the same chunks.

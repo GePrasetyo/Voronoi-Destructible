@@ -147,6 +147,14 @@ namespace VoronoiDestruction {
         /// </summary>
         public static int MaxLiveDebris = 0;
 
+        /// <summary>
+        /// Raised as a broken piece (a loose chunk or a fallen island) leaves, right before it is destroyed: its lifetime ran
+        /// out, <see cref="MaxLiveDebris"/> pushed it out, or <see cref="Restore"/> cleared it. It still stands as it looked;
+        /// a handler that draws it on past this moment (a dissolve) takes the meshes it needs with
+        /// <see cref="LeavingPiece.TakeMesh"/>. Not raised when a scene unloads with its pieces in it.
+        /// </summary>
+        public static event Action<LeavingPiece> PieceLeaving;
+
         private static readonly Queue<GameObject> liveDebris = new Queue<GameObject>();
 
         private Chunk[] chunks = new Chunk[0];
@@ -914,7 +922,7 @@ namespace VoronoiDestruction {
             Rigidbody body = AddBody(chunk.gameObject, chunk.mass, interpolateDebris, continuousDebris);
             body.AddForce((direction.normalized + away) * (0.5f * impulse), ForceMode.VelocityChange);
             body.AddTorque(Random.insideUnitSphere * impulse, ForceMode.VelocityChange);
-            Destroy(chunk.gameObject, debrisLifetime);
+            PieceClock.Add(chunk.gameObject, debrisLifetime);
             TrackDebris(chunk.gameObject);
             brokenPieces.Add(chunk.gameObject);
         }
@@ -962,10 +970,7 @@ namespace VoronoiDestruction {
 
             liveDebris.Enqueue(piece);
             while (liveDebris.Count > MaxLiveDebris) {
-                GameObject oldest = liveDebris.Dequeue();
-                if (oldest != null) {
-                    Destroy(oldest);
-                }
+                Leave(liveDebris.Dequeue());
             }
 
             // Pieces that already expired leave the front of the queue.
@@ -1061,7 +1066,7 @@ namespace VoronoiDestruction {
             SplitColliders();
             AddBody(root, mass, true, true);
             if (islandLifetime > 0f) {
-                Destroy(root, islandLifetime);
+                PieceClock.Add(root, islandLifetime);
             }
         }
 
@@ -1150,12 +1155,25 @@ namespace VoronoiDestruction {
         // The pieces that broke off go now (their meshes with them), instead of when their lifetime ends.
         private void RemoveBrokenPieces() {
             foreach (GameObject piece in brokenPieces) {
-                if (piece != null) {
-                    Destroy(piece);
-                }
+                Leave(piece);
             }
 
             brokenPieces.Clear();
+        }
+
+        /// <summary>A broken piece goes: <see cref="PieceLeaving"/> hears of it first, then it is destroyed.</summary>
+        internal static void Leave(GameObject piece) {
+            if (piece == null) {
+                return;
+            }
+
+            try {
+                PieceLeaving?.Invoke(new LeavingPiece(piece));
+            } catch (Exception exception) {
+                Debug.LogException(exception, piece);
+            }
+
+            Destroy(piece);
         }
 
         private void ClearChunks() {

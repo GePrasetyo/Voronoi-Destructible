@@ -53,8 +53,8 @@ All of them derive from `VoronoiFracture`. These settings are shared:
 | Seed | Seed for the random pattern. |
 | Fracture On Start | Fracture in `Start`. Turn it off to call `Fracture()` yourself. |
 | Chunk Health | Damage a chunk takes before it breaks off. |
-| Debris Lifetime | Seconds before a single broken chunk is destroyed. |
-| Island Lifetime | Seconds before a loose group of chunks is destroyed. 0 keeps it. |
+| Debris Lifetime | Seconds before a single broken chunk leaves (see `PieceLeaving`). |
+| Island Lifetime | Seconds before a loose group of chunks leaves. 0 keeps it. |
 | Merge Attached Chunks | Draw all attached chunks as one mesh. Off = one renderer per chunk. |
 | Draw Support Graph | Draw bonds and anchors as gizmos in Play mode. |
 
@@ -162,6 +162,7 @@ Other API:
 | `VoronoiFracture.Active` | Every enabled fracturable object. |
 | `VoronoiFracture.Fractured` | Raised when `Fracture()` (or `Reseed`) has built the chunks: the object's renderers and colliders were replaced. |
 | `VoronoiFracture.Split` | Raised when the chunk colliders take over from the object's own colliders. |
+| `VoronoiFracture.PieceLeaving` | Static. Raised as a broken piece (a loose chunk or a fallen island) leaves, right before it is destroyed: its lifetime ran out, `MaxLiveDebris` pushed it out, or `Restore()` cleared it. The `LeavingPiece` still looks as it did: `GetRenderers` lists what draws it, and `TakeMesh` keeps a renderer's mesh alive past the piece, so a handler can draw it on (a dissolve). `TakeMesh` returns true when the mesh was made at runtime (the handler now owns it and destroys it when done), false when a bake owns it. Not raised when a scene unloads with its pieces. |
 
 ## Samples
 
