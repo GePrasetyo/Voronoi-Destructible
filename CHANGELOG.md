@@ -4,6 +4,10 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project uses [Semantic Versioning](https://semver.org/).
 
+## [0.6.1] - 2026-11-13
+### Fixed
+- `VoronoiProp`: a watertight part bigger than a chunk broke open with no cut faces, see-through. A cut was capped only where the part's whole outline on the chunk's face lay inside that chunk; where it ran on past the chunk, its loop never closed and the face was left open, and a face lying wholly inside the part got nothing. Now the cut lines are finished along the chunk face's own edges through the part's inside (the surface's outward side tells which stretches are inside), and a face wholly inside a part is capped whole.
+
 ## [0.6.0] - 2026-11-10
 ### Added
 - **Loose Surface Material** (`VoronoiFracture`, Rendering): a chunk's original surface turns into it once the chunk breaks off (a loose chunk, or an island that falls), while the faces made by the fracture keep the interior material and the attached chunks keep the object's look. For an object drawn as something it can't be in pieces, such as a see-through stand-in for a real wall. Empty keeps today's behaviour. A loose material with a normal map gives the chunk meshes tangents, like the object's own materials.

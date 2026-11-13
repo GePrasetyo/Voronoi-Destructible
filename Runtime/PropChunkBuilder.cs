@@ -17,6 +17,10 @@ namespace VoronoiDestruction {
         public int[] triangleShell;
         // Per shell: watertight (every edge shared by two triangles), so it has an inside a cut can show.
         public bool[] shellClosed;
+        // Per shell: its triangles and bounds, to tell whether a point is inside it.
+        public int[][] shellTriangles;
+        public Double3[] shellMin;
+        public Double3[] shellMax;
         // Per triangle: wound against its own normals, i.e. one of the model's back faces (often a
         // sliver folded under the real surface). Culling never draws it.
         public bool[] triangleBackward;
@@ -59,14 +63,24 @@ namespace VoronoiDestruction {
     // Cuts a prop's triangles down to one Voronoi cell and closes every cut. The surface keeps the
     // source mesh's own normals, tangents, UVs and materials, so the intact prop looks unchanged.
     // Cuts are closed per shell, because one cut plane can pass through several separate parts
-    // (a post and a plank) that each need their own cap. A closed shell gives closed loops on the
-    // cut plane, which are triangulated exactly (holes included). An open shell (game meshes often
+    // (a post and a plank) that each need their own cap. A closed shell's cut lines on a cell face,
+    // finished along the face's edges where the shell runs on past the cell, give closed loops,
+    // which are triangulated exactly (holes included); a face lying wholly inside a closed shell is
+    // capped whole, so a chunk from deep inside a big part is solid too. An open shell (game meshes often
     // skip faces nobody sees, and a drum is often just its outside) has no inside to cap: any fill
     // would be a guess that pokes through the surface. It's drawn as a thin sheet instead, its
     // back side in the interior material.
     // Runs on worker threads, so it only touches plain data.
     public sealed class PropChunkBuilder {
         private const double Epsilon = 1e-9;
+        // How far (m, squared) a cut line's end may lie off the face edge it stops at.
+        private const double BoundaryToleranceSq = 1e-12;
+        // Skewed directions for inside tests, so a ray rarely runs along an edge or through a corner.
+        private static readonly Double3[] InsideRays = {
+            new Double3(0.5773, 0.5779, 0.5768).Normalized,
+            new Double3(-0.6123, 0.3511, 0.7085).Normalized,
+            new Double3(0.1237, -0.8712, 0.4751).Normalized
+        };
         // Flat parts (decals, single-sided planks) get colliders this thick so PhysX can hull them.
         private const double FlatColliderThickness = 0.01;
 
@@ -102,8 +116,10 @@ namespace VoronoiDestruction {
         private readonly List<Double3> positions = new List<Double3>();
         private readonly Dictionary<int, int> sourceToChunk = new Dictionary<int, int>();
         private readonly Dictionary<int, Piece> pieces = new Dictionary<int, Piece>();
-        // Cut segments (pairs of points) per (shell, plane tag).
+        // Cut segments (pairs of points) per (shell, plane tag), and per segment the outward normal of
+        // the surface it was cut from (which side of it is the part's inside).
         private readonly Dictionary<long, List<Double3>> cuts = new Dictionary<long, List<Double3>>();
+        private readonly Dictionary<long, List<Double3>> cutNormals = new Dictionary<long, List<Double3>>();
         private List<ClipVertex> polygon = new List<ClipVertex>(16);
         private List<ClipVertex> clipped = new List<ClipVertex>(16);
         private Double3 cellMin;
@@ -150,11 +166,7 @@ namespace VoronoiDestruction {
                 AddSourceTriangle(t);
             }
 
-            foreach (KeyValuePair<long, List<Double3>> cut in cuts) {
-                int shell = (int)(cut.Key >> 32);
-                int tag = (int)(cut.Key & 0xffffffff);
-                CloseCut(pieces[shell], PlaneOf(tag), cut.Value);
-            }
+            CloseFaces();
 
             foreach (Piece piece in pieces.Values) {
                 AddBackFaces(piece);
@@ -255,6 +267,8 @@ namespace VoronoiDestruction {
                 return;
             }
 
+            // A closed shell is wound outward, so the triangle's winding gives its outside.
+            Double3 outward = Double3.Cross(b - a, c - a);
             for (int k = 0; k < polygon.Count; k++) {
                 ClipVertex from = polygon[k];
                 if (from.edge < 0) {
@@ -265,10 +279,12 @@ namespace VoronoiDestruction {
                 if (!cuts.TryGetValue(key, out List<Double3> segments)) {
                     segments = new List<Double3>();
                     cuts.Add(key, segments);
+                    cutNormals.Add(key, new List<Double3>());
                 }
 
                 segments.Add(from.position);
                 segments.Add(polygon[(k + 1) % polygon.Count].position);
+                cutNormals[key].Add(outward);
             }
         }
 
@@ -328,6 +344,275 @@ namespace VoronoiDestruction {
             }
 
             (polygon, clipped) = (clipped, polygon);
+        }
+
+        // Closes every bisector face the cell puts through a closed shell. A shell's cut lines inside the
+        // cell close into loops by themselves only where its whole outline on the face lies inside the
+        // cell. Where the outline runs past the face's edges (a part bigger than the chunk), the face's
+        // own edges finish it, through the inside of the shell. A face no cut line crosses lies wholly
+        // inside a shell or wholly outside it; inside, the whole face is the cap.
+        private void CloseFaces() {
+            var cutShells = new HashSet<int>();
+            foreach (CellFace face in cell.faces) {
+                if (face.tag < 0 || face.points.Count < 3) {
+                    continue;
+                }
+
+                CutPlane plane = PlaneOf(face.tag);
+                cutShells.Clear();
+                foreach (KeyValuePair<long, List<Double3>> cut in cuts) {
+                    if ((int)(cut.Key & 0xffffffff) != face.tag) {
+                        continue;
+                    }
+
+                    int shell = (int)(cut.Key >> 32);
+                    cutShells.Add(shell);
+                    CloseCut(PieceOf(shell), plane, CompleteOnFace(shell, face, plane, cut.Value, cutNormals[cut.Key]));
+                }
+
+                FaceBounds(face, out Double3 faceMin, out Double3 faceMax);
+                for (int shell = 0; shell < source.shellClosed.Length; shell++) {
+                    if (!source.shellClosed[shell] || cutShells.Contains(shell) || !Overlaps(source.shellMin[shell], source.shellMax[shell], faceMin, faceMax)) {
+                        continue;
+                    }
+
+                    if (Inside(shell, EdgePoint(face))) {
+                        CloseCut(PieceOf(shell), plane, BoundaryOf(face));
+                    }
+                }
+            }
+        }
+
+        // The cut lines of one shell on one face, finished along the face's edges wherever the shell's
+        // outline runs out of the cell. Every open chain ends on the face's edge (a neighbouring cell's
+        // plane cut it there). Walking round the edge, the outline enters the shell at one end and leaves
+        // it at the next, which side the surface's outward normal tells; the stretches in between are
+        // inside and close the loops. Anything that doesn't add up (a branching point, an end off the
+        // edge, two entries in a row) leaves the face as the cut lines alone make it.
+        private List<Double3> CompleteOnFace(int shell, CellFace face, in CutPlane plane, List<Double3> segments, List<Double3> normals) {
+            var welder = new PointWelder();
+            var uses = new List<int>();
+            var endNormals = new List<Double3>();
+            var seen = new HashSet<long>();
+            for (int k = 0, n = 0; k < segments.Count; k += 2, n++) {
+                int a = welder.Add(segments[k]);
+                int b = welder.Add(segments[k + 1]);
+                while (uses.Count < welder.Count) {
+                    uses.Add(0);
+                    endNormals.Add(default);
+                }
+
+                // Double-sided geometry cuts the same segment twice.
+                if (a == b || !seen.Add(((long)Math.Min(a, b) << 32) | (uint)Math.Max(a, b))) {
+                    continue;
+                }
+
+                uses[a]++;
+                uses[b]++;
+                endNormals[a] = normals[n];
+                endNormals[b] = normals[n];
+            }
+
+            List<Double3> corners = Corners(face, plane.normal);
+            var ends = new List<(double position, int point, bool entering)>();
+            for (int p = 0; p < welder.Count; p++) {
+                if (uses[p] == 0 || uses[p] == 2) {
+                    continue;
+                }
+
+                if (uses[p] != 1 || !OnBoundary(corners, welder.Points[p], out int edge, out double along)) {
+                    return segments;
+                }
+
+                Double3 direction = corners[(edge + 1) % corners.Count] - corners[edge];
+                Double3 outward = endNormals[p] - plane.normal * Double3.Dot(endNormals[p], plane.normal);
+                ends.Add((edge + along, p, Double3.Dot(direction, outward) < 0));
+            }
+
+            if (ends.Count == 0) {
+                // Closed loops only: the face's edges are all inside the shell (the loops are holes) or all outside.
+                if (!Inside(shell, EdgePoint(face))) {
+                    return segments;
+                }
+
+                var withEdges = new List<Double3>(segments);
+                withEdges.AddRange(BoundaryOf(face));
+                return withEdges;
+            }
+
+            ends.Sort((x, y) => x.position.CompareTo(y.position));
+            for (int k = 0; k < ends.Count; k++) {
+                if (ends[k].entering == ends[(k + 1) % ends.Count].entering) {
+                    return segments;
+                }
+            }
+
+            var result = new List<Double3>(segments);
+            for (int k = 0; k < ends.Count; k++) {
+                if (!ends[k].entering) {
+                    continue;
+                }
+
+                // Round the edge from where the outline enters the shell to where it leaves it.
+                (double position, int point, bool entering) exit = ends[(k + 1) % ends.Count];
+                int edge = (int)ends[k].position;
+                double along = ends[k].position - edge;
+                int exitEdge = (int)exit.position;
+                double exitAlong = exit.position - exitEdge;
+                Double3 current = welder.Points[ends[k].point];
+                for (int steps = 0; !(edge == exitEdge && exitAlong >= along); steps++) {
+                    if (steps > corners.Count) {
+                        return segments;
+                    }
+
+                    edge = (edge + 1) % corners.Count;
+                    along = 0;
+                    result.Add(current);
+                    result.Add(corners[edge]);
+                    current = corners[edge];
+                }
+
+                result.Add(current);
+                result.Add(welder.Points[exit.point]);
+            }
+
+            return result;
+        }
+
+        private Piece PieceOf(int shell) {
+            if (!pieces.TryGetValue(shell, out Piece piece)) {
+                piece = new Piece();
+                pieces.Add(shell, piece);
+            }
+
+            return piece;
+        }
+
+        // The face's corners, counter-clockwise seen from the side its normal points to.
+        private static List<Double3> Corners(CellFace face, Double3 normal) {
+            var corners = new List<Double3>(face.points);
+            Double3 sum = default;
+            for (int i = 1; i < corners.Count - 1; i++) {
+                sum += Double3.Cross(corners[i] - corners[0], corners[i + 1] - corners[0]);
+            }
+
+            if (Double3.Dot(sum, normal) < 0) {
+                corners.Reverse();
+            }
+
+            return corners;
+        }
+
+        // Which edge of the face a point lies on (edge i runs from corner i to corner i + 1), and how far along it.
+        private static bool OnBoundary(List<Double3> corners, Double3 point, out int edge, out double along) {
+            edge = -1;
+            along = 0;
+            double best = double.MaxValue;
+            for (int i = 0; i < corners.Count; i++) {
+                Double3 from = corners[i];
+                Double3 span = corners[(i + 1) % corners.Count] - from;
+                double lengthSq = span.SqrMagnitude;
+                if (lengthSq < 1e-24) {
+                    continue;
+                }
+
+                double t = Math.Max(0, Math.Min(1, Double3.Dot(point - from, span) / lengthSq));
+                double distanceSq = (from + span * t - point).SqrMagnitude;
+                if (distanceSq < best) {
+                    best = distanceSq;
+                    edge = i;
+                    along = t;
+                }
+            }
+
+            if (edge < 0 || best > BoundaryToleranceSq) {
+                return false;
+            }
+
+            if (along >= 1.0) {
+                edge = (edge + 1) % corners.Count;
+                along = 0;
+            }
+
+            return true;
+        }
+
+        private static List<Double3> BoundaryOf(CellFace face) {
+            var segments = new List<Double3>(face.points.Count * 2);
+            for (int i = 0; i < face.points.Count; i++) {
+                segments.Add(face.points[i]);
+                segments.Add(face.points[(i + 1) % face.points.Count]);
+            }
+
+            return segments;
+        }
+
+        // A point just inside the face next to the middle of its first edge: where no cut line crosses
+        // the face's edges, it is inside a shell exactly when the edges are.
+        private static Double3 EdgePoint(CellFace face) {
+            Double3 centre = default;
+            foreach (Double3 p in face.points) {
+                centre += p;
+            }
+
+            centre /= face.points.Count;
+            Double3 middle = (face.points[0] + face.points[1]) * 0.5;
+            return middle + (centre - middle) * 1e-3;
+        }
+
+        private static void FaceBounds(CellFace face, out Double3 min, out Double3 max) {
+            min = face.points[0];
+            max = face.points[0];
+            foreach (Double3 p in face.points) {
+                min = Min(min, p);
+                max = Max(max, p);
+            }
+        }
+
+        // Inside a closed shell: an odd number of its triangles across a ray from the point, the
+        // majority of three rays in skewed directions (one grazing an edge can't decide it).
+        private bool Inside(int shell, Double3 point) {
+            int votes = 0;
+            foreach (Double3 ray in InsideRays) {
+                if ((Crossings(shell, point, ray) & 1) == 1) {
+                    votes++;
+                }
+            }
+
+            return votes >= 2;
+        }
+
+        private int Crossings(int shell, Double3 origin, Double3 ray) {
+            int count = 0;
+            foreach (int t in source.shellTriangles[shell]) {
+                Double3 a = source.positions[source.triangles[t * 3]];
+                Double3 e1 = source.positions[source.triangles[t * 3 + 1]] - a;
+                Double3 e2 = source.positions[source.triangles[t * 3 + 2]] - a;
+                Double3 h = Double3.Cross(ray, e2);
+                double det = Double3.Dot(e1, h);
+                if (Math.Abs(det) < 1e-18) {
+                    continue;
+                }
+
+                double inverse = 1.0 / det;
+                Double3 s = origin - a;
+                double u = Double3.Dot(s, h) * inverse;
+                if (u < 0 || u > 1) {
+                    continue;
+                }
+
+                Double3 q = Double3.Cross(s, e1);
+                double v = Double3.Dot(ray, q) * inverse;
+                if (v < 0 || u + v > 1) {
+                    continue;
+                }
+
+                if (Double3.Dot(e2, q) * inverse > Epsilon) {
+                    count++;
+                }
+            }
+
+            return count;
         }
 
         // Turns the cut segments of one shell on one plane into cap triangles.

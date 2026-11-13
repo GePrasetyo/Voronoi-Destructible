@@ -87,7 +87,7 @@ Anchored chunks hold the rest up. A chunk falls once it has no path through inta
 
 The cut faces depend on how the model is built. Every connected part of a mesh is checked on its own:
 
-- **Watertight parts** (every edge shared by two triangles) get exact cut faces in the interior material, holes included.
+- **Watertight parts** (every edge shared by two triangles) get exact cut faces in the interior material, holes included, however big the part is next to the chunks: a cut that runs on past a chunk is closed along the chunk's own faces, and a chunk from deep inside a part is solid all round.
 - **Open parts** (single-sided walls, faces left out where nobody looks) have no inside to fill, and any guess would poke through the surface. They are drawn as a thin sheet whose back side uses the interior material, so a broken barrel reads as a thin-walled drum.
 
 When the object fractures, the source renderers, the other LOD levels, the `LODGroup` and the source's non-trigger colliders are turned off.

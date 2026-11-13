@@ -358,6 +358,28 @@ namespace VoronoiDestruction {
                 max = new Double3(Math.Max(max.x, triangleMax[t].x), Math.Max(max.y, triangleMax[t].y), Math.Max(max.z, triangleMax[t].z));
             }
 
+            int shellCount = shellClosed.Count;
+            var perShell = new List<int>[shellCount];
+            var shellMin = new Double3[shellCount];
+            var shellMax = new Double3[shellCount];
+            for (int s = 0; s < shellCount; s++) {
+                perShell[s] = new List<int>();
+                shellMin[s] = new Double3(double.MaxValue, double.MaxValue, double.MaxValue);
+                shellMax[s] = new Double3(double.MinValue, double.MinValue, double.MinValue);
+            }
+
+            for (int t = 0; t < triangleCount; t++) {
+                int s = triangleShell[t];
+                perShell[s].Add(t);
+                shellMin[s] = new Double3(Math.Min(shellMin[s].x, triangleMin[t].x), Math.Min(shellMin[s].y, triangleMin[t].y), Math.Min(shellMin[s].z, triangleMin[t].z));
+                shellMax[s] = new Double3(Math.Max(shellMax[s].x, triangleMax[t].x), Math.Max(shellMax[s].y, triangleMax[t].y), Math.Max(shellMax[s].z, triangleMax[t].z));
+            }
+
+            var shellTriangles = new int[shellCount][];
+            for (int s = 0; s < shellCount; s++) {
+                shellTriangles[s] = perShell[s].ToArray();
+            }
+
             source = new PropSource {
                 positions = positions.ToArray(),
                 normals = normals.ToArray(),
@@ -367,6 +389,9 @@ namespace VoronoiDestruction {
                 triangleMaterial = triangleMaterial.ToArray(),
                 triangleShell = triangleShell.ToArray(),
                 shellClosed = shellClosed.ToArray(),
+                shellTriangles = shellTriangles,
+                shellMin = shellMin,
+                shellMax = shellMax,
                 triangleBackward = triangleBackward.ToArray(),
                 triangleMin = triangleMin,
                 triangleMax = triangleMax,
