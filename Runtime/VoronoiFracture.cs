@@ -88,7 +88,10 @@ namespace VoronoiDestruction {
         internal sealed class BakeResult {
             public Hash128 key;
             public Mesh[] renders;
-            public Mesh[] colliders;
+            // Each chunk's colliders (none for an empty cell).
+            public Mesh[][] colliders;
+            // The shape's chunks can hold several colliders each (ChunkBuild.colliders), not one each.
+            public bool colliderSets;
             public Vector3[] pivots;
             public float[] masses;
             public bool[] anchored;
@@ -181,6 +184,8 @@ namespace VoronoiDestruction {
         private double mainThreadMs;
         private double collectMs;
         private double finishMs;
+        // The fracture under way took its chunks from the bake.
+        private bool fromBake;
 
         private Material[] chunkMaterials;
         // What a chunk draws with once it breaks off: chunkMaterials with the loose surface in every surface slot.
@@ -299,12 +304,14 @@ namespace VoronoiDestruction {
             hash.Append(Mathf.RoundToInt(bounds.size.z * 1e4f));
         }
 
-        // A world rotation, for shapes whose anchoring depends on what is up.
+        // A world rotation, for shapes whose anchoring goes by world height: which way is up, to 0.1 per axis (a few
+        // degrees), so an object that settled on the ground, or whose pose came over the network, still counts as standing
+        // as it was baked.
         protected static void HashRotation(ref Hash128 hash, Quaternion rotation) {
             Vector3 up = rotation * Vector3.up;
-            hash.Append(Mathf.RoundToInt(up.x * 1e3f));
-            hash.Append(Mathf.RoundToInt(up.y * 1e3f));
-            hash.Append(Mathf.RoundToInt(up.z * 1e3f));
+            hash.Append(Mathf.RoundToInt(up.x * 10f));
+            hash.Append(Mathf.RoundToInt(up.y * 10f));
+            hash.Append(Mathf.RoundToInt(up.z * 10f));
         }
 
         // Destroys a mesh made for a fracture, in Play mode or in the editor (a bake).
@@ -334,19 +341,16 @@ namespace VoronoiDestruction {
                 return null;
             }
 
-            // A bake keeps one collider per chunk: a shape with several hulls per chunk (a model's parts) fractures at runtime.
-            if (output.Count == 0 || output.Exists(build => build.colliders != null)) {
-                foreach (ChunkBuild build in output) {
-                    DestroyBuild(build);
-                }
-
+            if (output.Count == 0) {
                 return null;
             }
 
             var result = new BakeResult {
                 key = BakeKey(),
                 renders = new Mesh[output.Count],
-                colliders = new Mesh[output.Count],
+                colliders = new Mesh[output.Count][],
+                // A shape with several hulls per chunk (a model's parts) keeps them all, even where a chunk has one.
+                colliderSets = output.Exists(build => build.colliders != null),
                 pivots = new Vector3[output.Count],
                 masses = new float[output.Count],
                 anchored = new bool[output.Count],
@@ -356,7 +360,7 @@ namespace VoronoiDestruction {
             for (int i = 0; i < output.Count; i++) {
                 ChunkBuild build = output[i];
                 result.renders[i] = build.render;
-                result.colliders[i] = build.collider;
+                result.colliders[i] = build.colliders ?? (build.collider != null ? new[] { build.collider } : new Mesh[0]);
                 result.pivots[i] = build.pivot;
                 result.masses[i] = build.mass;
                 result.anchored[i] = build.anchored;
@@ -466,7 +470,8 @@ namespace VoronoiDestruction {
         private void Begin() {
             pendingMaterials = ChunkMaterials();
             NeedsTangents = ChunksNeedTangents(pendingMaterials);
-            if (bake != null && bake.Key == BakeKey()) {
+            fromBake = bake != null && bake.Key == BakeKey();
+            if (fromBake) {
                 LoadBake();
                 ScheduleCooking();
                 return;
@@ -616,11 +621,13 @@ namespace VoronoiDestruction {
 
         // The chunks of the bake: its meshes are assets, shared by every object using the bake.
         private void LoadBake() {
+            bool sets = bake.HasColliderSets;
             for (int i = 0; i < bake.ChunkCount; i++) {
                 Mesh render = bake.RenderMesh(i);
                 builds.Add(new ChunkBuild {
                     render = render,
-                    collider = render != null ? bake.ColliderMesh(i) : null,
+                    collider = render != null && !sets ? bake.ColliderMesh(i) : null,
+                    colliders = render != null && sets ? bake.ColliderSet(i) : null,
                     pivot = bake.Pivot(i),
                     mass = bake.Mass(i),
                     anchored = bake.Anchored(i),
@@ -731,7 +738,7 @@ namespace VoronoiDestruction {
 
             finishMs = MillisecondsSince(start);
             mainThreadMs += finishMs;
-            Debug.Log($"[{GetType().Name}] {name}: {Describe()} -> {chunks.Length} chunks, {bonds.Count} bonds in {wallClock.Elapsed.TotalMilliseconds:0.00} ms, " +
+            Debug.Log($"[{GetType().Name}] {name}: {(fromBake ? $"bake '{bake.name}'" : Describe())} -> {chunks.Length} chunks, {bonds.Count} bonds in {wallClock.Elapsed.TotalMilliseconds:0.00} ms, " +
                       $"{mainThreadMs:0.00} ms of it on the main thread (meshes from jobs {collectMs:0.00}, merge and finish {finishMs:0.00})", this);
             Fractured?.Invoke();
         }

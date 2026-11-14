@@ -20,7 +20,7 @@ namespace VoronoiDestruction.EditorTools {
         public static FractureBake Bake(VoronoiFracture fracture, string folder = null) {
             VoronoiFracture.BakeResult result = fracture.ComputeForBake();
             if (result == null) {
-                Debug.LogWarning($"[FractureBaker] {fracture.name}: nothing to bake (no chunks, or a shape with several colliders per chunk, which fractures at runtime).", fracture);
+                Debug.LogWarning($"[FractureBaker] {fracture.name}: nothing to bake (it makes no chunks).", fracture);
                 return null;
             }
 
@@ -41,12 +41,16 @@ namespace VoronoiDestruction.EditorTools {
 
             for (int i = 0; i < result.renders.Length; i++) {
                 AddMesh(result.renders[i], bake, $"Chunk_{i}");
-                AddMesh(result.colliders[i], bake, $"Chunk_{i}_Collider");
+                Mesh[] colliders = result.colliders[i];
+                for (int k = 0; k < colliders.Length; k++) {
+                    AddMesh(colliders[k], bake, result.colliderSets ? $"Chunk_{i}_Collider_{k}" : $"Chunk_{i}_Collider");
+                }
             }
 
-            bake.Set(result.key, result.renders, result.colliders, result.pivots, result.masses, result.anchored, result.bonds);
+            bake.Set(result.key, result.renders, result.colliders, result.colliderSets, result.pivots, result.masses, result.anchored, result.bonds);
             EditorUtility.SetDirty(bake);
-            AssetDatabase.SaveAssets();
+            // Only the bake: other assets the project has changed and not saved stay as they are.
+            AssetDatabase.SaveAssetIfDirty(bake);
 
             var serialized = new SerializedObject(fracture);
             serialized.FindProperty("bake").objectReferenceValue = bake;

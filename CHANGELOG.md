@@ -4,6 +4,18 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project uses [Semantic Versioning](https://semver.org/).
 
+## [0.7.0] - 2026-11-14
+### Added
+- `VoronoiProp` can be baked. A `FractureBake` now keeps every collider of each chunk for shapes whose chunks hold several (a model's separate parts); bakes with one collider per chunk are stored and read as before. A prop's `BakeKey()` covers its fracture settings, every source mesh with where it sits in the object (its authored local transforms) and its material slots, and, when it anchors, which way is up.
+
+### Changed
+- A bake key holds which way is up to 0.1 per axis (a few degrees), not 0.001: an anchored object that settled on the ground, or whose pose came over the network, still uses its bake (before, a hair of tilt sent it back to fracturing at runtime). Anchored `VoronoiSolid` bakes made before 0.7.0 are out of date: bake them again (Bake In Build does it at the next build).
+- The fracture log names the bake when the chunks came from one.
+- Baking saves only the bake asset (`AssetDatabase.SaveAssetIfDirty`), not every unsaved asset in the project.
+
+### Fixed
+- `VoronoiProp` in the editor reads its parts again each time: it kept the list it first read (which survives a script reload), so a bake or a pattern preview could use parts that had since changed, or none.
+
 ## [0.6.1] - 2026-11-13
 ### Fixed
 - `VoronoiProp`: a watertight part bigger than a chunk broke open with no cut faces, see-through. A cut was capped only where the part's whole outline on the chunk's face lay inside that chunk; where it ran on past the chunk, its loop never closed and the face was left open, and a face lying wholly inside the part got nothing. Now the cut lines are finished along the chunk face's own edges through the part's inside (the surface's outward side tells which stretches are inside), and a face wholly inside a part is capped whole.

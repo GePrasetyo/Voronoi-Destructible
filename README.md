@@ -115,7 +115,7 @@ For objects whose shape is known ahead, the chunks can be computed in the editor
 
 A bake is used only while it still matches the object (`VoronoiFracture.BakeKey()`: the shape, its settings, its seed and its world scale). Change any of them and the Inspector says the bake is out of date; the object then fractures at runtime as usual until it is baked again. So a bake can never give the wrong chunks, and objects made at runtime (a wall sized from a room scan) still fracture.
 
-**Bake In Build** on a prefab's fracture makes the player build bake it (if its bake is missing or out of date) before building. Content built separately, such as Addressables, needs its bakes current before that build: run **Tools > Voronoi Destruction > Bake Fractures Marked Bake In Build** first. `VoronoiProp` chunks can hold several colliders each and aren't baked.
+**Bake In Build** on a prefab's fracture makes the player build bake it (if its bake is missing or out of date) before building. Content built separately, such as Addressables, needs its bakes current before that build: run **Tools > Voronoi Destruction > Bake Fractures Marked Bake In Build** first. A `VoronoiProp` bake keeps every collider of each chunk (one per separate part in it). For an anchored object the key also holds which way is up, to 0.1 per axis (a few degrees), since anchoring goes by world height: one that settled on the ground, or whose pose came over the network, still uses its bake.
 
 ## Breaking things from code
 

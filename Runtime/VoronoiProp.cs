@@ -52,9 +52,7 @@ namespace VoronoiDestruction {
         }
 
         protected override bool GenerateChunks(List<ChunkBuild> output, List<(int a, int b)> bondPairs) {
-            if (sources == null) {
-                CollectSources();
-            }
+            EnsureSources();
 
             Vector3 scale = WorldScale();
             if (!TryBuildSource(scale, out PropSource source)) {
@@ -126,10 +124,58 @@ namespace VoronoiDestruction {
 
         protected override string Describe() => $"{sources.Count} meshes, {sourceTriangles} triangles, {seedCount} seeds";
 
-        protected override Material[] ChunkMaterials() {
-            if (sources == null) {
-                CollectSources();
+        protected override void HashInputs(ref Hash128 hash) {
+            EnsureSources();
+
+            hash.Append(chunkSize);
+            hash.Append(density);
+            hash.Append(interiorUvScale);
+            hash.Append(bondDistance);
+            hash.Append(maxCollidersPerChunk);
+            hash.Append(anchorBottom ? 1 : 0);
+            hash.Append(anchorTop ? 1 : 0);
+            // Every part of the model: its mesh, where it sits in this object, and which material slot each submesh draws.
+            List<Material> materials = SurfaceMaterials();
+            hash.Append(materials.Count);
+            foreach (MeshRenderer sourceRenderer in sources) {
+                Mesh mesh = MeshOf(sourceRenderer);
+                HashMesh(ref hash, mesh);
+                if (mesh == null) {
+                    continue;
+                }
+
+                hash.Append(mesh.isReadable ? 1 : 0);
+                // By the transforms between the part and this object as authored, not through world space: exactly the
+                // same on every peer, wherever the object stands.
+                for (Transform part = sourceRenderer.transform; part != null && part != transform; part = part.parent) {
+                    Vector3 position = part.localPosition;
+                    Quaternion rotation = part.localRotation;
+                    Vector3 scale = part.localScale;
+                    hash.Append(position.x);
+                    hash.Append(position.y);
+                    hash.Append(position.z);
+                    hash.Append(rotation.x);
+                    hash.Append(rotation.y);
+                    hash.Append(rotation.z);
+                    hash.Append(rotation.w);
+                    hash.Append(scale.x);
+                    hash.Append(scale.y);
+                    hash.Append(scale.z);
+                }
+
+                Material[] shared = sourceRenderer.sharedMaterials;
+                for (int s = 0; s < mesh.subMeshCount && s < shared.Length; s++) {
+                    hash.Append(materials.IndexOf(shared[s]));
+                }
             }
+
+            if (anchorBottom || anchorTop) {
+                HashRotation(ref hash, transform.rotation);
+            }
+        }
+
+        protected override Material[] ChunkMaterials() {
+            EnsureSources();
 
             List<Material> materials = SurfaceMaterials();
             materials.Add(interiorMaterial != null ? interiorMaterial : materials.Count > 0 ? materials[0] : null);
@@ -179,6 +225,14 @@ namespace VoronoiDestruction {
                         Gizmos.DrawLine(ToLocal(face.points[i], previewScale), ToLocal(face.points[(i + 1) % face.points.Count], previewScale));
                     }
                 }
+            }
+        }
+
+        // The model's parts: in Play taken once, before any chunk exists (chunks are children of this object too); in the
+        // editor taken again every time, since the object can change between bakes.
+        private void EnsureSources() {
+            if (sources == null || !Application.isPlaying) {
+                CollectSources();
             }
         }
 
