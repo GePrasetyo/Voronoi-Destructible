@@ -111,7 +111,7 @@ The other shapes (`VoronoiWall`, `VoronoiPanel`, `VoronoiProp`) compute their ch
 
 ### Bakes
 
-For objects whose shape is known ahead, the chunks can be computed in the editor and saved: select the object (or open its prefab) and press **Bake Chunks** in its Inspector, or use **Tools > Voronoi Destruction > Bake Selected Fractures**. The bake is one `FractureBake` asset, next to the prefab or scene, holding every chunk's meshes, pivot, mass and anchoring and the bonds between chunks. At load the object uses it instead of computing its cut, and only cooks colliders and makes chunk objects.
+For objects whose shape is known ahead, the chunks can be computed in the editor and saved: select the object (or open its prefab) and press **Bake Chunks** in its Inspector, or use **Tools > Voronoi Destruction > Bake Selected Fractures**. The bake is one `FractureBake` asset, next to the prefab or scene, holding every chunk's meshes, pivot, mass and anchoring and the bonds between chunks. At load the object uses it instead of computing its cut, and only cooks colliders and makes chunk objects. Every object using the same bake shares its meshes: each is cooked once, by the first object to need it, and the others wait for it.
 
 A bake is used only while it still matches the object (`VoronoiFracture.BakeKey()`: the shape, its settings, its seed and its world scale). Change any of them and the Inspector says the bake is out of date; the object then fractures at runtime as usual until it is baked again. So a bake can never give the wrong chunks, and objects made at runtime (a wall sized from a room scan) still fracture.
 

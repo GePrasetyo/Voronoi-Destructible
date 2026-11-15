@@ -4,6 +4,10 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project uses [Semantic Versioning](https://semver.org/).
 
+## [0.7.1] - 2026-11-15
+### Fixed
+- Several objects using the same `FractureBake` (a level full of the same crate) no longer crash the engine as they fracture. Each object cooked the bake's collider meshes on worker threads for itself, so `Physics.BakeMesh` ran on one mesh from several threads at once, or while another object was making its colliders from it. Now each bake mesh is cooked once while it is loaded, by the first object to need it, and every other object waits for that cooking.
+
 ## [0.7.0] - 2026-11-14
 ### Added
 - `VoronoiProp` can be baked. A `FractureBake` now keeps every collider of each chunk for shapes whose chunks hold several (a model's separate parts); bakes with one collider per chunk are stored and read as before. A prop's `BakeKey()` covers its fracture settings, every source mesh with where it sits in the object (its authored local transforms) and its material slots, and, when it anchors, which way is up.

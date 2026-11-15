@@ -638,9 +638,13 @@ namespace VoronoiDestruction {
             bake.AddBonds(bonds);
         }
 
-        // Every chunk collider is cooked on worker threads with the options its MeshCollider will ask for.
+        // Every chunk collider is cooked on worker threads with the options its MeshCollider will ask for. A bake's meshes
+        // are shared by every object using the bake: each is cooked once (SharedCooking), and the other objects wait for
+        // that cooking instead of cooking it again.
         private void ScheduleCooking() {
             var meshes = new List<MeshId>(builds.Count);
+            var shared = new List<Mesh>();
+            JobHandle sharedReady = default;
             foreach (ChunkBuild build in builds) {
                 if (build.render == null) {
                     continue;
@@ -648,18 +652,44 @@ namespace VoronoiDestruction {
 
                 if (build.colliders != null) {
                     foreach (Mesh collider in build.colliders) {
-                        if (collider != null) {
-                            meshes.Add(IdOf(collider));
-                        }
+                        Cook(collider, build.shared, meshes, shared, ref sharedReady);
                     }
-                } else if (build.collider != null) {
-                    meshes.Add(IdOf(build.collider));
+                } else {
+                    Cook(build.collider, build.shared, meshes, shared, ref sharedReady);
                 }
             }
 
             cookMeshes = new NativeArray<MeshId>(meshes.ToArray(), Allocator.Persistent);
-            cookHandle = new CookCollidersJob { meshes = cookMeshes }.Schedule(cookMeshes.Length, 1);
+            JobHandle cooking = new CookCollidersJob { meshes = cookMeshes }.Schedule(cookMeshes.Length, 1);
+            foreach (Mesh mesh in shared) {
+                SharedCooking.Started(mesh, cooking);
+            }
+
+            cookHandle = JobHandle.CombineDependencies(cooking, sharedReady);
             stage = Stage.Cooking;
+        }
+
+        // Adds a chunk collider to this fracture's cooking, unless it is a bake's mesh already cooked or being cooked: then
+        // the fracture waits for that cooking instead.
+        private static void Cook(Mesh collider, bool fromBake, List<MeshId> meshes, List<Mesh> shared, ref JobHandle sharedReady) {
+            if (collider == null) {
+                return;
+            }
+
+            if (!fromBake) {
+                meshes.Add(IdOf(collider));
+                return;
+            }
+
+            if (SharedCooking.TryGet(collider, out JobHandle done)) {
+                sharedReady = JobHandle.CombineDependencies(sharedReady, done);
+                return;
+            }
+
+            if (!shared.Contains(collider)) {
+                shared.Add(collider);
+                meshes.Add(IdOf(collider));
+            }
         }
 
         private static MeshId IdOf(Mesh mesh) {
@@ -802,6 +832,39 @@ namespace VoronoiDestruction {
         }
 
         private static void DestroyMesh(Mesh mesh) => Discard(mesh);
+
+        // The cooking of the meshes bakes share (FractureBake assets): each mesh is cooked once while it is loaded, by the
+        // first object to need it, and every other object using the bake waits for that cooking. Physics.BakeMesh must not
+        // run on a mesh another job is cooking, or while a MeshCollider is being made from it: with several objects using
+        // one bake (a level full of the same crate), each cooking the bake's meshes for itself crashed the engine.
+        // Main thread only.
+        private static class SharedCooking {
+            private struct Cooking {
+                // Kept to tell a mesh still loaded from one unloaded since (its cooked data went with it).
+                public Mesh mesh;
+                public JobHandle done;
+            }
+
+            private static readonly Dictionary<MeshId, Cooking> ByMesh = new Dictionary<MeshId, Cooking>();
+
+            // The mesh is cooked, or being cooked (done when `done` is): nothing to cook.
+            internal static bool TryGet(Mesh mesh, out JobHandle done) {
+                if (ByMesh.TryGetValue(IdOf(mesh), out Cooking cooking) && cooking.mesh != null) {
+                    done = cooking.done;
+                    return true;
+                }
+
+                done = default;
+                return false;
+            }
+
+            internal static void Started(Mesh mesh, JobHandle done) {
+                ByMesh[IdOf(mesh)] = new Cooking { mesh = mesh, done = done };
+            }
+
+            [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+            private static void ResetStatics() => ByMesh.Clear();
+        }
 
         // A plain job (Physics.BakeMesh is an engine call Burst can't compile): it still runs on the worker threads.
         private struct CookCollidersJob : IJobParallelFor {
