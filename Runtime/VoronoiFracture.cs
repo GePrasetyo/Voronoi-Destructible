@@ -44,6 +44,9 @@ namespace VoronoiDestruction {
         [SerializeField, Min(0.5f)] private float debrisLifetime = 8f;
         [Tooltip("Seconds before a loose island (a group of chunks that lost support) is removed. 0 = keep it.")]
         [SerializeField, Min(0f)] private float islandLifetime = 0f;
+        [Tooltip("With no anchored chunk (a loose object, like a crate), the biggest connected group of attached chunks stays as the " +
+                 "object and only the smaller groups fall. Off: with nothing anchored, every group falls.")]
+        [SerializeField] private bool keepBiggestGroup;
 
         [Header("Physics")]
         [Tooltip("Keep the object's own colliders while no chunk has broken off; the chunk colliders take over at the first break. " +
@@ -193,6 +196,8 @@ namespace VoronoiDestruction {
         private readonly List<Collider> sourceColliders = new List<Collider>();
         // What broke off since the last fracture and may still be around: loose chunks and fallen islands.
         private readonly List<GameObject> brokenPieces = new List<GameObject>();
+        // The body the object moved on as the current break began (pieces leaving it keep its motion).
+        private Rigidbody movingBody;
         private bool broke;
         private bool split = true;
         private MergedChunkMesh merged;
@@ -875,6 +880,15 @@ namespace VoronoiDestruction {
 
         public bool IsAttached(int index) => index >= 0 && index < chunks.Length && chunks[index].attached;
 
+        /// <summary>
+        /// With no anchored chunk, the biggest connected group stays as the object and only smaller groups fall (a loose object
+        /// keeps its body as pieces break off). Off: with nothing anchored, every group falls.
+        /// </summary>
+        public bool KeepBiggestGroup {
+            get => keepBiggestGroup;
+            set => keepBiggestGroup = value;
+        }
+
         // directHit always takes full damage, even if its centroid is outside the radius.
         public void ApplyDamage(Vector3 worldPoint, Vector3 direction, float radius, float damage, float impulse, int directHit = -1) {
             broken.Clear();
@@ -901,6 +915,7 @@ namespace VoronoiDestruction {
 
             SplitColliders();
             broke = true;
+            movingBody = MovingBody();
             foreach (int i in broken) {
                 chunks[i].attached = false;
                 SpawnDebris(chunks[i], worldPoint, direction, impulse);
@@ -971,14 +986,19 @@ namespace VoronoiDestruction {
             Array.Clear(visited, 0, visited.Length);
             queue.Clear();
 
+            bool anchoredAny = false;
             for (int i = 0; i < chunks.Length; i++) {
                 if (chunks[i].attached && chunks[i].anchored) {
                     visited[i] = true;
                     queue.Enqueue(i);
+                    anchoredAny = true;
                 }
             }
 
             Flood(null);
+            if (!anchoredAny && keepBiggestGroup) {
+                HoldBiggestGroup();
+            }
 
             // Group the unreached chunks into connected islands; each falls as one rigid body.
             var island = new List<int>();
@@ -992,6 +1012,37 @@ namespace VoronoiDestruction {
                 queue.Enqueue(i);
                 Flood(island);
                 SpawnIsland(island);
+            }
+        }
+
+        // A loose object: its biggest connected group (by mass) holds as an anchor would, and only the rest fall.
+        private void HoldBiggestGroup() {
+            var group = new List<int>();
+            var biggest = new List<int>();
+            float biggestMass = -1f;
+            for (int i = 0; i < chunks.Length; i++) {
+                if (!chunks[i].attached || visited[i]) {
+                    continue;
+                }
+
+                group.Clear();
+                visited[i] = true;
+                queue.Enqueue(i);
+                Flood(group);
+                float mass = 0f;
+                foreach (int index in group) {
+                    mass += chunks[index].mass;
+                }
+
+                if (mass > biggestMass) {
+                    biggestMass = mass;
+                    (biggest, group) = (group, biggest);
+                }
+            }
+
+            Array.Clear(visited, 0, visited.Length);
+            foreach (int index in biggest) {
+                visited[index] = true;
             }
         }
 
@@ -1022,6 +1073,7 @@ namespace VoronoiDestruction {
 
             PrepareDebris(chunk.gameObject);
             Rigidbody body = AddBody(chunk.gameObject, chunk.mass, interpolateDebris, continuousDebris);
+            InheritMotion(body, piece.position);
             body.AddForce((direction.normalized + away) * (0.5f * impulse), ForceMode.VelocityChange);
             body.AddTorque(Random.insideUnitSphere * impulse, ForceMode.VelocityChange);
             PieceClock.Add(chunk.gameObject, debrisLifetime);
@@ -1167,10 +1219,26 @@ namespace VoronoiDestruction {
             }
 
             SplitColliders();
-            AddBody(root, mass, true, true);
+            InheritMotion(AddBody(root, mass, true, true), root.transform.position);
             if (islandLifetime > 0f) {
                 PieceClock.Add(root, islandLifetime);
             }
+        }
+
+        /// <summary>The body the object moves on while it breaks (null: it stands still, or something else moves it).</summary>
+        private Rigidbody MovingBody() {
+            Rigidbody body = GetComponentInParent<Rigidbody>();
+            return body != null && !body.isKinematic ? body : null;
+        }
+
+        /// <summary>A piece leaving a moving object (a thrown crate) keeps the motion the object had where the piece was.</summary>
+        private void InheritMotion(Rigidbody piece, Vector3 position) {
+            if (movingBody == null) {
+                return;
+            }
+
+            piece.linearVelocity = movingBody.GetPointVelocity(position);
+            piece.angularVelocity = movingBody.angularVelocity;
         }
 
         private static Rigidbody AddBody(GameObject target, float mass, bool interpolate, bool continuous) {

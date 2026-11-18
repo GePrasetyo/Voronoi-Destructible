@@ -4,6 +4,13 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project uses [Semantic Versioning](https://semver.org/).
 
+## [0.8.0] - 2026-11-18
+### Added
+- **Keep Biggest Group** (`VoronoiFracture`, Chunks; `KeepBiggestGroup` in code): an object with no anchored chunk (a loose crate, a barrel) keeps its biggest connected group of chunks, by mass, as the object, and only the smaller groups fall. Before, a break on an object with nothing anchored dropped every remaining chunk, because none of them led to an anchor. Off keeps that behaviour.
+
+### Changed
+- A piece that breaks off a moving object (a loose chunk, or an island that falls) keeps the motion the object had where the piece was: the velocity of the object's body at that point, and its spin. Before, it started at rest, so pieces broken off a thrown object stopped in mid-air. Objects that stand still, or whose body is kinematic, are unchanged.
+
 ## [0.7.1] - 2026-11-15
 ### Fixed
 - Several objects using the same `FractureBake` (a level full of the same crate) no longer crash the engine as they fracture. Each object cooked the bake's collider meshes on worker threads for itself, so `Physics.BakeMesh` ran on one mesh from several threads at once, or while another object was making its colliders from it. Now each bake mesh is cooked once while it is loaded, by the first object to need it, and every other object waits for that cooking.

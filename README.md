@@ -55,6 +55,7 @@ All of them derive from `VoronoiFracture`. These settings are shared:
 | Chunk Health | Damage a chunk takes before it breaks off. |
 | Debris Lifetime | Seconds before a single broken chunk leaves (see `PieceLeaving`). |
 | Island Lifetime | Seconds before a loose group of chunks leaves. 0 keeps it. |
+| Keep Biggest Group | With no anchored chunk (a loose object), the biggest connected group stays as the object and only smaller groups fall. Off: with nothing anchored, every group falls. |
 | Merge Attached Chunks | Draw all attached chunks as one mesh. Off = one renderer per chunk. |
 | Draw Support Graph | Draw bonds and anchors as gizmos in Play mode. |
 
