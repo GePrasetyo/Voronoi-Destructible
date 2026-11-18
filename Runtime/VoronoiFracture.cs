@@ -202,6 +202,7 @@ namespace VoronoiDestruction {
         private bool split = true;
         private MergedChunkMesh merged;
         private MeshRenderer mergedRenderer;
+        private uint shaderUserValue;
 
         public static IReadOnlyList<VoronoiFracture> Active => active;
         public int ChunkCount => chunks.Length;
@@ -238,6 +239,33 @@ namespace VoronoiDestruction {
         /// and colliders that make up the object were replaced (recompute anything cached from them).
         /// </summary>
         public event Action Fractured;
+
+        /// <summary>
+        /// The shader user value (<see cref="MeshRenderer.SetShaderUserValue"/>) every renderer the fracture makes carries: its
+        /// pieces, their merged mesh and the islands that fall. Setting it sets it on those already made too. A look a shader
+        /// picks per object from it (a paint colour, a dead screen) stays on the pieces once the object breaks.
+        /// </summary>
+        public uint ShaderUserValue {
+            get => shaderUserValue;
+            set {
+                shaderUserValue = value;
+                if (mergedRenderer != null) {
+                    mergedRenderer.SetShaderUserValue(value);
+                }
+
+                foreach (Chunk chunk in chunks) {
+                    if (chunk.renderer != null) {
+                        chunk.renderer.SetShaderUserValue(value);
+                    }
+                }
+
+                foreach (GameObject piece in brokenPieces) {
+                    if (piece != null && piece.TryGetComponent(out MeshRenderer island)) {
+                        island.SetShaderUserValue(value);
+                    }
+                }
+            }
+        }
 
         // Can be flipped at runtime to compare: attached chunks are then drawn one renderer each.
         public bool UseMergedMesh {
@@ -1209,7 +1237,9 @@ namespace VoronoiDestruction {
 
                 var islandMesh = new MergedChunkMesh(parts, matrices, $"{name}_IslandMerged");
                 root.AddComponent<MeshFilter>().sharedMesh = islandMesh.Mesh;
-                root.AddComponent<MeshRenderer>().sharedMaterials = looseMaterials;
+                MeshRenderer islandRenderer = root.AddComponent<MeshRenderer>();
+                islandRenderer.sharedMaterials = looseMaterials;
+                islandRenderer.SetShaderUserValue(shaderUserValue);
                 root.AddComponent<OwnedMesh>().mesh = islandMesh.Mesh;
             } else {
                 foreach (int i in island) {
@@ -1274,6 +1304,7 @@ namespace VoronoiDestruction {
             go.AddComponent<MeshFilter>().sharedMesh = build.render;
             MeshRenderer chunkRenderer = go.AddComponent<MeshRenderer>();
             chunkRenderer.sharedMaterials = materials;
+            chunkRenderer.SetShaderUserValue(shaderUserValue);
             building[index].renderer = chunkRenderer;
             go.AddComponent<FractureChunk>().Init(this, index, build.render, colliderMeshes, !build.shared);
         }
@@ -1299,6 +1330,7 @@ namespace VoronoiDestruction {
             go.AddComponent<MeshFilter>().sharedMesh = merged.Mesh;
             mergedRenderer = go.AddComponent<MeshRenderer>();
             mergedRenderer.sharedMaterials = chunkMaterials;
+            mergedRenderer.SetShaderUserValue(shaderUserValue);
             go.AddComponent<OwnedMesh>().mesh = merged.Mesh;
         }
 

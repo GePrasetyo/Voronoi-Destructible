@@ -4,6 +4,10 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project uses [Semantic Versioning](https://semver.org/).
 
+## [0.9.0] - 2026-11-18
+### Added
+- `VoronoiFracture.ShaderUserValue`: the shader user value (`MeshRenderer.SetShaderUserValue`) every renderer the fracture makes carries (its pieces, their merged mesh, falling islands); setting it also sets it on those already made. A look a shader picks per object from that value (a paint colour, a dead screen) now stays on the pieces when the object breaks, where new piece renderers used to start at 0.
+
 ## [0.8.0] - 2026-11-18
 ### Added
 - **Keep Biggest Group** (`VoronoiFracture`, Chunks; `KeepBiggestGroup` in code): an object with no anchored chunk (a loose crate, a barrel) keeps its biggest connected group of chunks, by mass, as the object, and only the smaller groups fall. Before, a break on an object with nothing anchored dropped every remaining chunk, because none of them led to an anchor. Off keeps that behaviour.
