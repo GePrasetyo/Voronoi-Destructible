@@ -1,7 +1,7 @@
 {
   "name": "com.majingari.voronoi-destructible",
   "displayName": "Voronoi Destructible",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Voronoi fracture computed in the background or baked ahead. Walls, flat meshes (Quad, Plane), convex solids (Cube, Sphere, Capsule, Cylinder) and imported models with any number of parts and materials are split into chunks joined by a support graph, on worker threads (Burst) without a hitch, or in the editor as a bake. Hits detach chunks, and anything that loses its path to an anchor falls as one rigid body.",
   "unity": "2022.3",
   "documentationUrl": "https://github.com/GePrasetyo/Voronoi-Destructible#readme",

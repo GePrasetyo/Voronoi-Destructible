@@ -107,6 +107,8 @@ namespace VoronoiDestruction {
             public float health;
             public bool anchored;
             public bool attached;
+            // Where the chunk's mesh sits while it is part of the object, in the object's own space.
+            public Bounds restBounds;
             public GameObject gameObject;
             public MeshRenderer renderer;
             public int mergedPart = -1;
@@ -239,6 +241,12 @@ namespace VoronoiDestruction {
         /// and colliders that make up the object were replaced (recompute anything cached from them).
         /// </summary>
         public event Action Fractured;
+
+        /// <summary>
+        /// Raised when <see cref="ApplyDamage"/> has broken chunks off, after any group that lost its support fell: what
+        /// <see cref="IsAttached"/> says changed. A fracture made again (<see cref="Fractured"/>) has every chunk attached.
+        /// </summary>
+        public event Action ChunksBroke;
 
         /// <summary>
         /// The shader user value (<see cref="MeshRenderer.SetShaderUserValue"/>) every renderer the fracture makes carries: its
@@ -747,7 +755,8 @@ namespace VoronoiDestruction {
                     mass = Mathf.Max(0.01f, build.mass),
                     health = chunkHealth,
                     anchored = build.anchored,
-                    attached = build.render != null
+                    attached = build.render != null,
+                    restBounds = build.render != null ? new Bounds(build.pivot + build.render.bounds.center, build.render.bounds.size) : default
                 };
             }
 
@@ -909,6 +918,12 @@ namespace VoronoiDestruction {
         public bool IsAttached(int index) => index >= 0 && index < chunks.Length && chunks[index].attached;
 
         /// <summary>
+        /// The box a chunk's mesh fills where it sits while it is part of the object, in the object's own space, whether or
+        /// not it is still attached (where a broken one left a hole). Empty for an empty cell or an index out of range.
+        /// </summary>
+        public Bounds ChunkBounds(int index) => index >= 0 && index < chunks.Length ? chunks[index].restBounds : default;
+
+        /// <summary>
         /// With no anchored chunk, the biggest connected group stays as the object and only smaller groups fall (a loose object
         /// keeps its body as pieces break off). Off: with nothing anchored, every group falls.
         /// </summary>
@@ -950,6 +965,7 @@ namespace VoronoiDestruction {
             }
 
             DropUnsupportedChunks();
+            ChunksBroke?.Invoke();
         }
 
         // Chunk meshes carry tangents when any material they are drawn with, attached or loose, has a normal map.

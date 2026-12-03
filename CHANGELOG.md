@@ -4,6 +4,11 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project uses [Semantic Versioning](https://semver.org/).
 
+## [0.10.0] - 2026-12-03
+### Added
+- `VoronoiFracture.ChunkBounds(int index)`: the box a chunk's mesh fills where it sits while it is part of the object, in the object's own space, also once it has broken off. Where a broken chunk left a hole in a wall, for example, can be read from it.
+- `VoronoiFracture.ChunksBroke`: raised when `ApplyDamage` has broken chunks off (after any group that lost its support fell), so whoever keeps something derived from which chunks are attached knows when to read it again.
+
 ## [0.9.0] - 2026-11-18
 ### Added
 - `VoronoiFracture.ShaderUserValue`: the shader user value (`MeshRenderer.SetShaderUserValue`) every renderer the fracture makes carries (its pieces, their merged mesh, falling islands); setting it also sets it on those already made. A look a shader picks per object from that value (a paint colour, a dead screen) now stays on the pieces when the object breaks, where new piece renderers used to start at 0.

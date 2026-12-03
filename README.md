@@ -161,10 +161,12 @@ Other API:
 | `VoronoiFracture.HasBroken` | A chunk has broken off since the last fracture. |
 | `VoronoiFracture.IsAttached(int index)` | Whether a chunk is still part of the object. |
 | `VoronoiFracture.ChunkCount` | Number of chunks. |
+| `VoronoiFracture.ChunkBounds(int index)` | The box a chunk's mesh fills where it sits while it is part of the object, in the object's own space, also once it has broken off (where it left a hole). |
 | `VoronoiFracture.UseMergedMesh` | Draw attached chunks as one merged mesh, or one renderer each. Can be changed at runtime. |
 | `VoronoiFracture.Active` | Every enabled fracturable object. |
 | `VoronoiFracture.Fractured` | Raised when `Fracture()` (or `Reseed`) has built the chunks: the object's renderers and colliders were replaced. |
 | `VoronoiFracture.Split` | Raised when the chunk colliders take over from the object's own colliders. |
+| `VoronoiFracture.ChunksBroke` | Raised when `ApplyDamage` has broken chunks off (after any group that lost its support fell): what `IsAttached` says changed. |
 | `VoronoiFracture.PieceLeaving` | Static. Raised as a broken piece (a loose chunk or a fallen island) leaves, right before it is destroyed: its lifetime ran out, `MaxLiveDebris` pushed it out, or `Restore()` cleared it. The `LeavingPiece` still looks as it did: `GetRenderers` lists what draws it, and `TakeMesh` keeps a renderer's mesh alive past the piece, so a handler can draw it on (a dissolve). `TakeMesh` returns true when the mesh was made at runtime (the handler now owns it and destroys it when done), false when a bake owns it. Not raised when a scene unloads with its pieces. |
 
 ## Samples
